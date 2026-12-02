@@ -363,22 +363,24 @@ export function createVodAudioSwitcher(options: VodAudioSwitcherOptions): VodAud
     )
     const capturedTimeSeconds = currentPlayheadSeconds()
     const restartTrackId = activeTrackId
+    // A long pause lets the provider drop the idle connection; the restart must not unpause.
+    const resume = !(options.handle.paused?.() ?? false)
     bumpGeneration()
     activeSessionId = null
     detachSeekInterceptor()
     if (deadSessionId) void stopVodAudioRemux(deadSessionId)
-    void switchToRemux(restartTrackId, capturedTimeSeconds).finally(() => {
+    void switchToRemux(restartTrackId, capturedTimeSeconds, false, resume).finally(() => {
       midPlayRestartInFlight = false
     })
   }
 
-  async function switchToRemux(trackId: string | null, startSeconds: number, isFollowUp = false): Promise<void> {
+  async function switchToRemux(trackId: string | null, startSeconds: number, isFollowUp = false, resume = true): Promise<void> {
     const track = trackId ? tracksById.get(trackId) : null
     if (!track) return
     switchesInFlight += 1
     lastStartedSeconds = startSeconds
     try {
-      await runSwitchToRemux(track, startSeconds)
+      await runSwitchToRemux(track, startSeconds, resume)
     } finally {
       switchesInFlight -= 1
       if (switchesInFlight === 0) {
@@ -389,7 +391,7 @@ export function createVodAudioSwitcher(options: VodAudioSwitcherOptions): VodAud
     }
   }
 
-  async function runSwitchToRemux(track: VodAudioTrackOption, startSeconds: number): Promise<void> {
+  async function runSwitchToRemux(track: VodAudioTrackOption, startSeconds: number, resume = true): Promise<void> {
     lastGoodDurationSeconds = nextGoodDurationSeconds(
       lastGoodDurationSeconds,
       options.getKnownDurationSeconds(),
@@ -441,7 +443,9 @@ export function createVodAudioSwitcher(options: VodAudioSwitcherOptions): VodAud
       audio: sourceHandle,
     })
     attachSeekInterceptor()
-    playQuietly()
+    if (resume) playQuietly()
+    // The engine's own attach calls play(); undo it so a paused viewer stays paused.
+    else options.handle.one?.("play", () => options.handle.pause?.())
   }
 
   const unsubscribeError = onVodAudioError((payload) => {
