@@ -9,13 +9,16 @@ import {
   ICON_INFO,
   ICON_DOWNLOAD,
   ICON_STACK_2,
+  ICON_FILE_DOWNLOAD,
 } from "./icons.js"
 import { escapeHtml, fmtAge } from "./format.js"
 import { dnsShortLabel } from "./dns-test.ts"
 import { t } from "./i18n.js"
 import { redactUrl, log } from "./log.js"
+import { classifyError, describeClassifiedError } from "./provider-error.js"
+import { supportsRawPlaylist } from "./raw-playlist.ts"
 import { confirmDialog } from "./confirm-dialog.ts"
-import { toastSuccess, toastError } from "./toast.ts"
+import { toast, toastSuccess, toastError } from "./toast.ts"
 import {
   getPlaylistHealth,
   refreshPlaylistHealth,
@@ -65,6 +68,32 @@ export async function exportEntryM3U(entry) {
   }
 }
 
+/** Save the provider's untouched playlist (all kinds) as an .m3u file. */
+export async function downloadRawPlaylist(entry) {
+  const dismissPending = toast({ title: t("playlist.rawDownloading"), duration: 0 })
+  try {
+    const [{ fetchRawPlaylistText }, { saveM3UText, sanitizeFilename }] = await Promise.all([
+      import("./raw-playlist.ts"),
+      import("./export-m3u.ts"),
+    ])
+    const text = await fetchRawPlaylistText(entry)
+    dismissPending()
+    if (!text) {
+      toastError(t("playlist.rawEmpty"))
+      return
+    }
+    const filename = `${sanitizeFilename(entry.title || "playlist")}-raw.m3u`
+    const outcome = await saveM3UText(filename, text)
+    if (outcome.cancelled) return
+    toastSuccess(t("playlist.rawDone"), { description: outcome.savedTo || undefined })
+  } catch (e) {
+    dismissPending()
+    log.error("[xt:playlist-rows] raw download failed:", e)
+    const classified = classifyError({ error: e, httpStatus: e && e.status })
+    toastError(t("playlist.rawFail"), { description: describeClassifiedError(classified) })
+  }
+}
+
 /** First cached channel's stream URL, so "Run diagnostic" can probe playback without an extra catalog fetch. Checks "live" then falls back to "m3u", same as playlist-health.ts. */
 export function resolveSampleStreamUrl(entry) {
   try {
@@ -99,6 +128,26 @@ function buildExportButton(entry, isCompact) {
     if (btn.disabled) return
     btn.disabled = true
     await exportEntryM3U(entry)
+    btn.disabled = false
+  })
+  return btn
+}
+
+function buildRawDownloadButton(entry, isCompact) {
+  const btn = document.createElement("button")
+  btn.type = "button"
+  btn.dataset.role = "raw-download"
+  btn.title = t("playlist.rawAction")
+  btn.setAttribute("aria-label", t("playlist.rawAria", { title: entry.title }))
+  btn.className = isCompact
+    ? COMPACT_ICON_ACTION_CLASS
+    : "shrink-0 self-center rounded-md size-10 p-0 text-fg-3 hover:text-fg hover:bg-surface focus:text-fg focus:bg-surface inline-flex items-center justify-center transition-colors outline-none"
+  btn.innerHTML = `<span class="inline-flex text-sm">${ICON_FILE_DOWNLOAD}</span>`
+  btn.addEventListener("click", async (ev) => {
+    ev.stopPropagation()
+    if (btn.disabled) return
+    btn.disabled = true
+    await downloadRawPlaylist(entry)
     btn.disabled = false
   })
   return btn
@@ -319,6 +368,7 @@ export function renderPlaylistRow({
 
   if (!isCompact) {
     const exportBtn = buildExportButton(entry, false)
+    const rawBtn = supportsRawPlaylist(entry) ? buildRawDownloadButton(entry, false) : null
     const mergedToggle = buildMergedToggle(entry, isActive, false)
 
     const del = document.createElement("button")
@@ -345,7 +395,7 @@ export function renderPlaylistRow({
       if (onAfterRemove) await onAfterRemove()
     })
     if (editUnreachableOnTv(entry)) {
-      row.append(pick, mergedToggle, info, exportBtn, del)
+      row.append(pick, mergedToggle, info, ...(rawBtn ? [rawBtn] : []), exportBtn, del)
     } else {
       const edit = document.createElement("a")
       edit.href = editHrefFor(entry)
@@ -354,7 +404,7 @@ export function renderPlaylistRow({
       edit.className =
         "shrink-0 self-center rounded-md size-10 p-0 text-fg-3 hover:text-fg hover:bg-surface focus:text-fg focus:bg-surface inline-flex items-center justify-center transition-colors outline-none"
       edit.innerHTML = `<span class="inline-flex text-base">${ICON_PENCIL}</span>`
-      row.append(pick, mergedToggle, info, edit, exportBtn, del)
+      row.append(pick, mergedToggle, info, edit, ...(rawBtn ? [rawBtn] : []), exportBtn, del)
     }
   } else {
     row.append(pick, info)
@@ -688,6 +738,7 @@ function paintPlaylistHealthInto(panel, entry, opts = {}) {
     }
 
     const exportBtn = buildExportButton(entry, true)
+    const rawBtn = supportsRawPlaylist(entry) ? buildRawDownloadButton(entry, true) : null
 
     const del = document.createElement("button")
     del.type = "button"
@@ -717,8 +768,10 @@ function paintPlaylistHealthInto(panel, entry, opts = {}) {
     })
 
     const mergedToggle = buildMergedToggle(entry, isActive, true)
-    if (edit) actions.append(mergedToggle, edit, exportBtn, del)
-    else actions.append(mergedToggle, exportBtn, del)
+    if (edit) actions.append(mergedToggle, edit)
+    else actions.append(mergedToggle)
+    if (rawBtn) actions.append(rawBtn)
+    actions.append(exportBtn, del)
     footer.appendChild(actions)
 
     if (editUnreachable) {

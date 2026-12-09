@@ -19,7 +19,8 @@ import {
   type AccountStatus,
   type PlaylistHealth,
 } from "@/scripts/lib/playlist-health.ts"
-import { exportEntryM3U, resolveSampleStreamUrl } from "@/scripts/lib/playlist-rows.js"
+import { downloadRawPlaylist, exportEntryM3U, resolveSampleStreamUrl } from "@/scripts/lib/playlist-rows.js"
+import { supportsRawPlaylist } from "@/scripts/lib/raw-playlist.ts"
 import type { ActionSheetHandle, ActionSheetItem, ActionSheetFact } from "@/scripts/tv/ui/action-sheet.ts"
 
 export interface TvPlaylistRowOptions {
@@ -284,6 +285,13 @@ function buildActions(opts: TvPlaylistRowOptions): ActionSheetItem[] {
     label: t("editor.exportM3uAction"),
     onSelect: () => void exportEntryM3U(entry),
   })
+
+  if (supportsRawPlaylist(entry)) {
+    actions.push({
+      label: t("playlist.rawAction"),
+      onSelect: () => void downloadRawPlaylist(entry),
+    })
+  }
 
   actions.push({
     label: t("common.remove"),

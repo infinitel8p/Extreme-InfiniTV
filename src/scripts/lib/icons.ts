@@ -94,6 +94,13 @@ export const ICON_DOWNLOAD = wrap(
     '<path d="M12 4l0 12" />'
 )
 
+export const ICON_FILE_DOWNLOAD = wrap(
+  '<path d="M14 3v4a1 1 0 0 0 1 1h4" />' +
+    '<path d="M17 21h-10a2 2 0 0 1 -2 -2v-14a2 2 0 0 1 2 -2h7l5 5v11a2 2 0 0 1 -2 2z" />' +
+    '<path d="M12 17v-6" />' +
+    '<path d="M9.5 14.5l2.5 2.5l2.5 -2.5" />'
+)
+
 export const ICON_WORLD = wrap(
   '<path d="M3 12a9 9 0 1 0 18 0a9 9 0 0 0 -18 0" />' +
     '<path d="M3.6 9h16.8" />' +
