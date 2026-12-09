@@ -231,6 +231,9 @@ export function createVodAudioSwitcher(options: VodAudioSwitcherOptions): VodAud
   let lastStartedSeconds = 0
   let lastGoodDurationSeconds: number | undefined
   let midPlayHealthyResetTimer: ReturnType<typeof setTimeout> | null = null
+  let userPaused = false
+  let autoplayUndoGeneration: number | null = null
+  let deferredRestart: { deadSessionId: string | null; detail: string } | null = null
 
   function bumpGeneration(): number {
     generation += 1
@@ -280,6 +283,45 @@ export function createVodAudioSwitcher(options: VodAudioSwitcherOptions): VodAud
     mediaEl.addEventListener("seeking", seekingHandler)
   }
 
+  function onHandlePlay(): void {
+    if (disposed) return
+    if (autoplayUndoGeneration === generation) {
+      autoplayUndoGeneration = null
+      options.handle.pause?.()
+      return
+    }
+    userPaused = false
+    if (deferredRestart) {
+      const { deadSessionId, detail } = deferredRestart
+      deferredRestart = null
+      attemptMidPlayRestart(deadSessionId, detail)
+    }
+  }
+
+  function onHandlePause(): void {
+    if (disposed) return
+    if (options.handle.getMediaElement?.()?.ended) return
+    userPaused = true
+  }
+
+  function onHandleEnded(): void {
+    userPaused = false
+  }
+
+  function onHandleError(): void {
+    autoplayUndoGeneration = null
+  }
+
+  options.handle.on("play", onHandlePlay)
+  options.handle.on("pause", onHandlePause)
+  options.handle.on("ended", onHandleEnded)
+  options.handle.on("error", onHandleError)
+
+  function resumeOrHoldPaused(): void {
+    if (userPaused) autoplayUndoGeneration = generation
+    else playQuietly()
+  }
+
   function playQuietly(): void {
     const playResult = options.handle.play()
     if (playResult && typeof (playResult as Promise<unknown>).catch === "function") {
@@ -309,7 +351,7 @@ export function createVodAudioSwitcher(options: VodAudioSwitcherOptions): VodAud
         try { options.handle.currentTime?.(capturedTimeSeconds) } catch {}
       })
     }
-    playQuietly()
+    resumeOrHoldPaused()
     if (sessionToStop) void stopVodAudioRemux(sessionToStop)
   }
 
@@ -340,6 +382,7 @@ export function createVodAudioSwitcher(options: VodAudioSwitcherOptions): VodAud
       detail,
     )
     bumpGeneration()
+    deferredRestart = null
     activeSessionId = null
     detachSeekInterceptor()
     if (deadSessionId) void stopVodAudioRemux(deadSessionId)
@@ -349,6 +392,14 @@ export function createVodAudioSwitcher(options: VodAudioSwitcherOptions): VodAud
   /** Shared by the vodaudio-error listener and the stall watchdog's recovery hook. */
   function attemptMidPlayRestart(deadSessionId: string | null, detail: string): void {
     if (disposed || midPlayRestartInFlight) return
+    if (userPaused) {
+      bumpGeneration()
+      activeSessionId = null
+      detachSeekInterceptor()
+      if (deadSessionId) void stopVodAudioRemux(deadSessionId)
+      deferredRestart = { deadSessionId: null, detail }
+      return
+    }
     if (midPlayRestartAttempts >= MAX_MIDPLAY_RESTART_ATTEMPTS) {
       finalizeMidPlayUnrecoverable(deadSessionId, detail)
       return
@@ -363,24 +414,22 @@ export function createVodAudioSwitcher(options: VodAudioSwitcherOptions): VodAud
     )
     const capturedTimeSeconds = currentPlayheadSeconds()
     const restartTrackId = activeTrackId
-    // A long pause lets the provider drop the idle connection; the restart must not unpause.
-    const resume = !(options.handle.paused?.() ?? false)
     bumpGeneration()
     activeSessionId = null
     detachSeekInterceptor()
     if (deadSessionId) void stopVodAudioRemux(deadSessionId)
-    void switchToRemux(restartTrackId, capturedTimeSeconds, false, resume).finally(() => {
+    void switchToRemux(restartTrackId, capturedTimeSeconds).finally(() => {
       midPlayRestartInFlight = false
     })
   }
 
-  async function switchToRemux(trackId: string | null, startSeconds: number, isFollowUp = false, resume = true): Promise<void> {
+  async function switchToRemux(trackId: string | null, startSeconds: number, isFollowUp = false): Promise<void> {
     const track = trackId ? tracksById.get(trackId) : null
     if (!track) return
     switchesInFlight += 1
     lastStartedSeconds = startSeconds
     try {
-      await runSwitchToRemux(track, startSeconds, resume)
+      await runSwitchToRemux(track, startSeconds)
     } finally {
       switchesInFlight -= 1
       if (switchesInFlight === 0) {
@@ -391,7 +440,7 @@ export function createVodAudioSwitcher(options: VodAudioSwitcherOptions): VodAud
     }
   }
 
-  async function runSwitchToRemux(track: VodAudioTrackOption, startSeconds: number, resume = true): Promise<void> {
+  async function runSwitchToRemux(track: VodAudioTrackOption, startSeconds: number): Promise<void> {
     lastGoodDurationSeconds = nextGoodDurationSeconds(
       lastGoodDurationSeconds,
       options.getKnownDurationSeconds(),
@@ -443,9 +492,7 @@ export function createVodAudioSwitcher(options: VodAudioSwitcherOptions): VodAud
       audio: sourceHandle,
     })
     attachSeekInterceptor()
-    if (resume) playQuietly()
-    // The engine's own attach calls play(); undo it so a paused viewer stays paused.
-    else options.handle.one?.("play", () => options.handle.pause?.())
+    resumeOrHoldPaused()
   }
 
   const unsubscribeError = onVodAudioError((payload) => {
@@ -470,6 +517,11 @@ export function createVodAudioSwitcher(options: VodAudioSwitcherOptions): VodAud
     if (disposed) return
     disposed = true
     bumpGeneration()
+    deferredRestart = null
+    options.handle.off?.("play", onHandlePlay)
+    options.handle.off?.("pause", onHandlePause)
+    options.handle.off?.("ended", onHandleEnded)
+    options.handle.off?.("error", onHandleError)
     clearMidPlayHealthyResetTimer()
     detachSeekInterceptor()
     unsubscribeError()
