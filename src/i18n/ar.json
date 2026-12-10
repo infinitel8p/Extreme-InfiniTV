@@ -1588,6 +1588,7 @@
   "settings.update.reDownload": "إعادة التنزيل",
   "settings.update.progressLabel": "تقدّم تنزيل التحديث",
   "settings.update.manualOnly": "التحديث التلقائي غير متاح لهذا الإصدار.",
+  "settings.update.macMoveToApplications": "تتطلب التحديثات التلقائية وجود التطبيق في مجلد التطبيقات. انقله إلى هناك ثم أعد فتحه، أو نزّل الإصدارات الجديدة من GitHub.",
   "settings.update.updaterUnreachable": "تعذر الوصول إلى خادم التحديثات، لذا فإن التثبيت داخل التطبيق غير متاح حاليًا. استخدم GitHub أو تحقق مرة أخرى بعد قليل.",
   "settings.update.getFromGithub": "احصل عليه من GitHub",
   "settings.update.getFromStore": "فتح Microsoft Store",

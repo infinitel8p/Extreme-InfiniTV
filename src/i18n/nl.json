@@ -1588,6 +1588,7 @@
   "settings.update.reDownload": "Opnieuw downloaden",
   "settings.update.progressLabel": "Downloadvoortgang van update",
   "settings.update.manualOnly": "Automatische update is niet beschikbaar in deze versie.",
+  "settings.update.macMoveToApplications": "Automatische updates werken alleen als de app in de map Programma's staat. Verplaats hem daarheen en open hem opnieuw, of download nieuwe versies via GitHub.",
   "settings.update.updaterUnreachable": "Kan de updateserver niet bereiken, dus installeren vanuit de app is nu niet mogelijk. Gebruik GitHub of probeer het zo weer.",
   "settings.update.getFromGithub": "Download via GitHub",
   "settings.update.getFromStore": "Microsoft Store openen",

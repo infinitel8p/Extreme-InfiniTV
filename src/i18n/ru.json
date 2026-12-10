@@ -1588,6 +1588,7 @@
   "settings.update.reDownload": "Скачать заново",
   "settings.update.progressLabel": "Прогресс загрузки обновления",
   "settings.update.manualOnly": "Автоматическое обновление недоступно для этой версии.",
+  "settings.update.macMoveToApplications": "Для автоматических обновлений приложение должно находиться в папке «Программы». Переместите его туда и откройте снова или скачайте новые версии с GitHub.",
   "settings.update.updaterUnreachable": "Не удалось связаться с сервером обновлений, поэтому установка из приложения сейчас недоступна. Используйте GitHub или повторите попытку чуть позже.",
   "settings.update.getFromGithub": "Скачать с GitHub",
   "settings.update.getFromStore": "Открыть Microsoft Store",

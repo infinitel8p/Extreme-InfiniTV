@@ -1588,6 +1588,7 @@
   "settings.update.reDownload": "再ダウンロード",
   "settings.update.progressLabel": "更新プログラムのダウンロード進行状況",
   "settings.update.manualOnly": "自動更新はこのバージョンでは利用できません。",
+  "settings.update.macMoveToApplications": "自動更新を使うには、アプリを「アプリケーション」フォルダに置く必要があります。移動してから開き直すか、GitHub から新しいバージョンをダウンロードしてください。",
   "settings.update.updaterUnreachable": "更新サーバーに接続できないため、アプリ内インストールは現在利用できません。GitHub を利用するか、しばらくしてから再度お試しください。",
   "settings.update.getFromGithub": "GitHubからダウンロード",
   "settings.update.getFromStore": "Microsoft Storeを開く",

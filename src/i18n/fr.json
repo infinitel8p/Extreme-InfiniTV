@@ -1588,6 +1588,7 @@
   "settings.update.reDownload": "Re-télécharger",
   "settings.update.progressLabel": "Progression du téléchargement de la mise à jour",
   "settings.update.manualOnly": "La mise à jour automatique n'est pas disponible sur cette version.",
+  "settings.update.macMoveToApplications": "Les mises à jour automatiques nécessitent que l'app soit dans le dossier Applications. Déplacez-la puis rouvrez-la, ou téléchargez les nouvelles versions sur GitHub.",
   "settings.update.updaterUnreachable": "Impossible de joindre le serveur de mise à jour, l'installation depuis l'application n'est donc pas disponible pour le moment. Utilisez GitHub ou réessayez dans un instant.",
   "settings.update.getFromGithub": "Télécharger sur GitHub",
   "settings.update.getFromStore": "Ouvrir le Microsoft Store",

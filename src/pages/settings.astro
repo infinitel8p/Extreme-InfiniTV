@@ -2200,6 +2200,13 @@ const navStructure: NavSection[] = [
               Auto-update isn't available on this build.
             </p>
             <p
+              id="update-mac-move-hint"
+              hidden
+              data-i18n="settings.update.macMoveToApplications"
+              class="text-xs text-fg-3 leading-relaxed">
+              Automatic updates need the app in your Applications folder. Move it there and reopen it, or download new versions from GitHub.
+            </p>
+            <p
               id="linux-appimage-notice"
               hidden
               data-i18n="settings.about.linuxAppImageNotice"
@@ -4852,12 +4859,18 @@ const navStructure: NavSection[] = [
       isTauri &&
       /Linux/i.test(navigator.userAgent || "") &&
       !/Android/i.test(navigator.userAgent || "")
+    const isMacDesktop =
+      isTauri &&
+      /Macintosh|Mac OS X/i.test(navigator.userAgent || "") &&
+      !/iPhone|iPad|iPod/i.test(navigator.userAgent || "")
     const playStoreInstall = isPlayStoreInstall()
     // Snap/Flatpak: store owns updates, same as MS Store.
     const sandboxed = isLinuxDesktop ? sandboxRuntimeSync() : null
     // Resolved below; checkViaGithub/checkForUpdates close over these.
     let storeBuild = false
     let canUseTauriUpdater = false
+    let macUpdateBlocked = false
+    let macNeedsAdmin = false
 
     if (updateChannelSelectEl) updateChannelSelectEl.value = getUpdateChannel()
     if (autoUpdateSelectEl) autoUpdateSelectEl.value = getAutoUpdateEnabled() ? "on" : "off"
@@ -4882,12 +4895,24 @@ const navStructure: NavSection[] = [
       const noInAppUpdate = storeBuild || !!sandboxed
       // Linux falls back to the GitHub check below if `check()` throws (non-AppImage installs).
       canUseTauriUpdater = (isWindowsDesktop && !storeBuild) || (isLinuxDesktop && !sandboxed)
+      if (isMacDesktop) {
+        try {
+          const { invoke } = await import("@tauri-apps/api/core")
+          const blocker = await invoke("updater_self_update_blocker")
+          canUseTauriUpdater = !blocker || blocker === "needs-admin"
+          macUpdateBlocked = blocker === "translocated" || blocker === "disk-image"
+          macNeedsAdmin = blocker === "needs-admin"
+        } catch (e) {
+          log.warn("updater_self_update_blocker failed:", e)
+        }
+      }
 
       if (noInAppUpdate) updateChannelRowEl?.setAttribute("hidden", "")
-      if (!canUseTauriUpdater) autoUpdateRowEl?.setAttribute("hidden", "")
+      if (!canUseTauriUpdater || macNeedsAdmin) autoUpdateRowEl?.setAttribute("hidden", "")
 
       if (!canUseTauriUpdater) {
-        updateManualOnlyEl?.removeAttribute("hidden")
+        if (macUpdateBlocked) document.getElementById("update-mac-move-hint")?.removeAttribute("hidden")
+        else updateManualOnlyEl?.removeAttribute("hidden")
         // data-i18n stays in sync with locale changes; textContent updates it immediately.
         if (updateGetLabelEl && storeBuild) {
           updateGetLabelEl.setAttribute("data-i18n", "settings.update.getFromStore")
@@ -5122,6 +5147,12 @@ const navStructure: NavSection[] = [
       }
     }
 
+    function showMacManualFallback() {
+      if (!isMacDesktop) return
+      if (updateGithubLink?.href) updateGetTarget = updateGithubLink.href
+      updateGetBtn?.removeAttribute("hidden")
+    }
+
     async function installUpdateViaInvoke() {
       updateInstallBtn?.setAttribute("disabled", "")
       updateCheckBtn?.setAttribute("disabled", "")
@@ -5129,6 +5160,12 @@ const navStructure: NavSection[] = [
       let received = 0
       let unlisten = null
       setProgress(0, t("settings.update.preparing"))
+      const showInstalled = () => {
+        setProgress(100, t("settings.update.installed"))
+        if (updateMsgEl) updateMsgEl.textContent = t("settings.update.installedRestart")
+        setInstallLabel(t("settings.about.installUpdate"))
+        updateRelaunchBtn?.removeAttribute("hidden")
+      }
       try {
         const { listen } = await import("@tauri-apps/api/event")
         const { invoke } = await import("@tauri-apps/api/core")
@@ -5147,16 +5184,16 @@ const navStructure: NavSection[] = [
                 : fmtUpdateBytes(received)
             )
           } else if (payload.event === "Finished") {
-            setProgress(100, t("settings.update.installed"))
-            if (updateMsgEl) updateMsgEl.textContent = t("settings.update.installedRestart")
-            setInstallLabel(t("settings.about.installUpdate"))
-            updateRelaunchBtn?.removeAttribute("hidden")
+            if (isWindowsDesktop) showInstalled()
+            else setProgress(100, t("settings.update.preparing"))
           }
         })
         await invoke("updater_install")
         // Windows exits the process here; the "Finished" event above is the terminal UI state.
+        if (!isWindowsDesktop) showInstalled()
       } catch (e) {
         log.error("Update install failed:", e)
+        updateRelaunchBtn?.setAttribute("hidden", "")
         if (updateMsgEl) {
           const message = String(e?.message || e || "").replace(/^OTHER:/, "")
           updateMsgEl.textContent = t("settings.update.downloadFailed", { error: message })
@@ -5164,6 +5201,7 @@ const navStructure: NavSection[] = [
         setProgress(null)
         setInstallLabel(t("settings.update.reDownload"))
         updateInstallBtn?.removeAttribute("disabled")
+        showMacManualFallback()
       } finally {
         if (unlisten) unlisten()
         updateCheckBtn?.removeAttribute("disabled")
@@ -5209,9 +5247,11 @@ const navStructure: NavSection[] = [
         if (updateMsgEl) {
           updateMsgEl.textContent = t("settings.update.downloadFailed", { error: String(e?.message || e) })
         }
+        updateRelaunchBtn?.setAttribute("hidden", "")
         setProgress(null)
         setInstallLabel(t("settings.update.reDownload"))
         updateInstallBtn?.removeAttribute("disabled")
+        showMacManualFallback()
       } finally {
         updateCheckBtn?.removeAttribute("disabled")
       }

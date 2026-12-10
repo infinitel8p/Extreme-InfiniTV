@@ -325,6 +325,7 @@ pub fn run() {
             tray::set_close_to_tray,
             updater::updater_check_from,
             updater::updater_install,
+            updater::updater_self_update_blocker,
             vod_audio_proxy::vod_audio_remux_available,
             vod_audio_proxy::register_vod_audio_remux,
             vod_audio_proxy::unregister_vod_audio_remux,

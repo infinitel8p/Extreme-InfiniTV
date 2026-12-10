@@ -26,6 +26,7 @@ commands.allow = [
     "set_close_to_tray",
     "updater_check_from",
     "updater_install",
+    "updater_self_update_blocker",
     "sniff_page",
     "cancel_sniff",
     "register_vod_proxy",

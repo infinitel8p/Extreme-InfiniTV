@@ -1588,6 +1588,7 @@
   "settings.update.reDownload": "Re-download",
   "settings.update.progressLabel": "Update download progress",
   "settings.update.manualOnly": "Auto-update isn't available on this build.",
+  "settings.update.macMoveToApplications": "Automatic updates need the app in your Applications folder. Move it there and reopen it, or download new versions from GitHub.",
   "settings.update.updaterUnreachable": "Couldn't reach the update server, so in-app install isn't available right now. Use GitHub, or check again in a moment.",
   "settings.update.getFromGithub": "Get it on GitHub",
   "settings.update.getFromStore": "Open Microsoft Store",
