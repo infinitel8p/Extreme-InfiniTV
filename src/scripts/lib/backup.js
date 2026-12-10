@@ -50,6 +50,8 @@ import {
   setTvdbEnabled,
   getPerfMode,
   setPerfMode,
+  getHubMarqueeEnabled,
+  setHubMarqueeEnabled,
   getAccent,
   setAccent,
   ACCENT_PRESETS,
@@ -305,6 +307,7 @@ export async function exportAll() {
         perfMode: getPerfMode(),
         channelsWidth: getChannelsWidth(),
         hubStrips: getHubStripIds(),
+        hubMarquee: getHubMarqueeEnabled(),
         uiSounds: getUiSoundsEnabled(),
         haptics: getHapticsEnabled(),
         sidebarCollapsed: readRawLS(KEY_SIDEBAR_COLLAPSED) === "1",
@@ -558,6 +561,10 @@ export async function importAll(blob, options = {}) {
       }
       if (Array.isArray(display.hubStrips) && display.hubStrips.every((id) => typeof id === "string")) {
         setHubStripIds(display.hubStrips)
+        summary.appSettings++
+      }
+      if (typeof display.hubMarquee === "boolean") {
+        setHubMarqueeEnabled(display.hubMarquee)
         summary.appSettings++
       }
       if (typeof display.uiSounds === "boolean") {

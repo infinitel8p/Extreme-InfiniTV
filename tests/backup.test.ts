@@ -46,6 +46,7 @@ let settingsState: any = {
   subsAutoSearch: false,
   tvdbEnabled: true,
   perfMode: false,
+  hubMarquee: true,
   accent: "fuchsia",
   density: "cozy",
   hubStripIds: ["continue-watching"],
@@ -105,6 +106,8 @@ vi.mock("@/scripts/lib/app-settings.js", () => ({
   setTvdbEnabled: (enabled: boolean) => { settingsState.tvdbEnabled = enabled },
   getPerfMode: () => settingsState.perfMode,
   setPerfMode: (on: boolean) => { settingsState.perfMode = on },
+  getHubMarqueeEnabled: () => settingsState.hubMarquee,
+  setHubMarqueeEnabled: (on: boolean) => { settingsState.hubMarquee = on },
   getAccent: () => settingsState.accent,
   setAccent: (accent: string) => { settingsState.accent = accent },
   ACCENT_PRESETS: ["fuchsia", "rose", "ember", "emerald", "cyan", "blue", "violet"],
@@ -262,6 +265,7 @@ beforeEach(() => {
     subsAutoSearch: false,
     tvdbEnabled: true,
     perfMode: false,
+    hubMarquee: true,
     accent: "fuchsia",
     density: "cozy",
     hubStripIds: ["continue-watching"],
@@ -385,12 +389,14 @@ describe("exportAll", () => {
     settingsState.accent = "rose"
     settingsState.density = "compact"
     settingsState.perfMode = true
+    settingsState.hubMarquee = false
 
     const snapshot = (await exportAll()) as any
 
     expect(snapshot.appSettings.display.accent).toBe("rose")
     expect(snapshot.appSettings.display.density).toBe("compact")
     expect(snapshot.appSettings.display.perfMode).toBe(true)
+    expect(snapshot.appSettings.display.hubMarquee).toBe(false)
     expect(snapshot.appSettings.display.hubStrips).toEqual(["continue-watching"])
   })
 

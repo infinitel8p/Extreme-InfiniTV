@@ -34,6 +34,7 @@ const KEY_FFMPEG_PATH = "xt_ffmpeg_path"
 const KEY_EXTERNAL_PLAYER_PREF = "xt_external_player_pref"
 const KEY_CLOSE_TO_TRAY = "xt_close_to_tray"
 const KEY_HUB_STRIPS = "xt_hub_strips"
+const KEY_HUB_MARQUEE = "xt_hub_marquee"
 const KEY_TV_OVERSCAN = "xt_tv_overscan"
 const KEY_ANDROID_NATIVE_PLAYER = "xt_android_native_player"
 const KEY_ANDROID_REMEMBERED_PLAYER = "xt_android_remembered_player"
@@ -78,6 +79,7 @@ export const PROGRESS_RETENTION_EVENT = "xt:progress-retention-changed"
 export const PLAYER_BACKEND_EVENT = "xt:player-backend-changed"
 export const CLOSE_TO_TRAY_EVENT = "xt:close-to-tray-changed"
 export const HUB_STRIPS_EVENT = "xt:hub-strips-changed"
+export const HUB_MARQUEE_EVENT = "xt:hub-marquee-changed"
 export const TV_OVERSCAN_EVENT = "xt:tv-overscan-changed"
 export const ANDROID_NATIVE_PLAYER_EVENT = "xt:android-native-player-changed"
 export const ANDROID_REMEMBERED_PLAYER_EVENT = "xt:android-remembered-player-changed"
@@ -295,6 +297,19 @@ export function setPerfMode(on) {
     else document.documentElement.removeAttribute("data-perf-mode")
     document.dispatchEvent(
       new CustomEvent(PERF_MODE_EVENT, { detail: { value: !!on } })
+    )
+  }
+}
+
+export function getHubMarqueeEnabled() {
+  return readLS(KEY_HUB_MARQUEE, "") !== "0"
+}
+
+export function setHubMarqueeEnabled(enabled) {
+  writeLS(KEY_HUB_MARQUEE, enabled ? "1" : "0")
+  if (typeof document !== "undefined") {
+    document.dispatchEvent(
+      new CustomEvent(HUB_MARQUEE_EVENT, { detail: { value: !!enabled } })
     )
   }
 }

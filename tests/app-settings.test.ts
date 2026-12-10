@@ -427,6 +427,37 @@ describe("android native player toggle", () => {
   })
 })
 
+describe("hub marquee toggle", () => {
+  it("defaults to shown and only an explicit \"0\" hides it", async () => {
+    const { getHubMarqueeEnabled } = await import("@/scripts/lib/app-settings.js")
+    expect(getHubMarqueeEnabled()).toBe(true)
+    localStorage.setItem("xt_hub_marquee", "0")
+    expect(getHubMarqueeEnabled()).toBe(false)
+    localStorage.setItem("xt_hub_marquee", "1")
+    expect(getHubMarqueeEnabled()).toBe(true)
+  })
+
+  it("persists both states and fires HUB_MARQUEE_EVENT with detail.value", async () => {
+    const { HUB_MARQUEE_EVENT, getHubMarqueeEnabled, setHubMarqueeEnabled } =
+      await import("@/scripts/lib/app-settings.js")
+    const received: boolean[] = []
+    const listener = (event: Event) => {
+      received.push((event as CustomEvent).detail.value)
+    }
+    document.addEventListener(HUB_MARQUEE_EVENT, listener)
+    try {
+      setHubMarqueeEnabled(false)
+      expect(localStorage.getItem("xt_hub_marquee")).toBe("0")
+      expect(getHubMarqueeEnabled()).toBe(false)
+      setHubMarqueeEnabled(true)
+      expect(getHubMarqueeEnabled()).toBe(true)
+    } finally {
+      document.removeEventListener(HUB_MARQUEE_EVENT, listener)
+    }
+    expect(received).toEqual([false, true])
+  })
+})
+
 describe("TMDb / TVDB enrichment toggles", () => {
   it("TMDb defaults to enabled (unset means on)", async () => {
     const { getTmdbEnabled } = await import("@/scripts/lib/app-settings.js")

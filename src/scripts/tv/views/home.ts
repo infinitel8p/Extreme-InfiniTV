@@ -57,6 +57,7 @@ import type { XtreamCreds, ShortEpgNowNext } from "@/scripts/lib/short-epg.ts"
 import { debounce } from "@/scripts/lib/debounce.ts"
 import { formatTimeRange } from "@/scripts/lib/now-next"
 import { keepFocusedInView } from "@/scripts/tv/focus"
+import { getHubMarqueeEnabled } from "@/scripts/lib/app-settings.js"
 import { createHero, HERO_FOCUS_KEY, type HeroItem, type HeroHandle } from "@/scripts/tv/ui/hero"
 import { createRail, type RailHandle } from "@/scripts/tv/ui/rail"
 import {
@@ -1077,11 +1078,18 @@ if (typeof document !== "undefined") {
   document.addEventListener("xt:active-changed", clearHomeBackdropCaches)
 }
 
+function createHeroFirst(track: HTMLElement): HeroHandle {
+  const hero = createHero(track)
+  const section = track.lastElementChild
+  if (section) track.prepend(section)
+  return hero
+}
+
 interface PrepaintedHome {
   root: HTMLElement
   scroller: HTMLElement
   track: HTMLElement
-  hero: HeroHandle
+  hero: HeroHandle | null
   actionSheet: ActionSheetHandle
   railHandles: Map<string, RailHandle>
 }
@@ -1093,7 +1101,7 @@ function discardPrepaintedHome(): void {
   prepaintedHome = null
   for (const rail of stale.railHandles.values()) rail.destroy()
   stale.railHandles.clear()
-  stale.hero.destroy()
+  stale.hero?.destroy()
   stale.actionSheet.destroy()
   stale.scroller.remove()
 }
@@ -1112,7 +1120,7 @@ const view: TvView = {
     track.className = "flex flex-col gap-10 pb-20"
     scroller.appendChild(track)
 
-    const hero = createHero(track)
+    const hero = getHubMarqueeEnabled() ? createHero(track) : null
     const actionSheet: ActionSheetHandle = createActionSheet("tv-home-actions-dialog")
     const railHandles = new Map<string, RailHandle>()
     const openedEntry = takeLastOpenedEntry()
@@ -1158,11 +1166,11 @@ const view: TvView = {
     if (!anyItems) {
       for (const rail of railHandles.values()) rail.destroy()
       railHandles.clear()
-      hero.destroy()
+      hero?.destroy()
       actionSheet.destroy()
       return false
     }
-    hero.show(firstHeroItem || { eyebrow: t("welcome.eyebrow"), title: t("welcome.heading"), meta: "" })
+    hero?.show(firstHeroItem || { eyebrow: t("welcome.eyebrow"), title: t("welcome.heading"), meta: "" })
     root.appendChild(scroller)
 
     prepaintedHome = { root, scroller, track, hero, actionSheet, railHandles }
@@ -1182,7 +1190,7 @@ const view: TvView = {
       root.appendChild(scroller)
     }
 
-    const hero = prepainted?.hero ?? createHero(track)
+    let hero: HeroHandle | null = prepainted ? prepainted.hero : getHubMarqueeEnabled() ? createHero(track) : null
     const railHandles = new Map<string, RailHandle>(prepainted?.railHandles)
     const actionSheet: ActionSheetHandle = prepainted?.actionSheet ?? createActionSheet("tv-home-actions-dialog")
     let heroBuilders = new Map<string, () => HeroItem>()
@@ -1303,7 +1311,7 @@ const view: TvView = {
     function updateHeroForFocusKey(focusKey: string): void {
       lastFocusKey = focusKey
       const builder = heroBuilders.get(focusKey)
-      if (builder) hero.show(builder())
+      if (builder) hero?.show(builder())
     }
 
     // A lazy backdrop fetch landing after focus moved elsewhere must not repaint the hero.
@@ -1383,7 +1391,7 @@ const view: TvView = {
     // Lite skips the timer entirely - idle rotation would keep decoding full-size backdrops.
     function startHeroRotation(): void {
       stopHeroRotation()
-      if (memoryConservative() || heroRotationPool.length < 2) return
+      if (!hero || memoryConservative() || heroRotationPool.length < 2) return
       if (document.hidden || isPlaybackActive()) return
       heroRotationTimer = setInterval(tickHeroRotation, HERO_ROTATION_INTERVAL_MS)
     }
@@ -1609,9 +1617,9 @@ const view: TvView = {
       if (!heroInitialized) {
         heroInitialized = true
         if (firstFocusKey) updateHeroForFocusKey(firstFocusKey)
-        else hero.show({ eyebrow: t("welcome.eyebrow"), title: t("welcome.heading"), meta: "" })
+        else (hero ??= createHeroFirst(track)).show({ eyebrow: t("welcome.eyebrow"), title: t("welcome.heading"), meta: "" })
       } else if (lastFocusKey && heroBuilders.has(lastFocusKey)) {
-        hero.show(heroBuilders.get(lastFocusKey)!())
+        hero?.show(heroBuilders.get(lastFocusKey)!())
       }
 
       maybeLoadEpg()
@@ -1697,7 +1705,7 @@ const view: TvView = {
       if (destroyed) return
 
       if (!active) {
-        hero.show({
+        ;(hero ??= createHeroFirst(track)).show({
           eyebrow: t("welcome.eyebrow"),
           title: "Extreme InfiniTV",
           meta: t("welcome.sub"),
@@ -1811,7 +1819,7 @@ const view: TvView = {
       document.removeEventListener("visibilitychange", onVisibilityChange)
       stopHeroRotation()
       destroyRails()
-      hero.destroy()
+      hero?.destroy()
       actionSheet.destroy()
       unregisterKeepInView()
       scroller.remove()

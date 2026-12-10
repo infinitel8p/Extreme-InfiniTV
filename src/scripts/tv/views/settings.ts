@@ -43,6 +43,8 @@ import {
   setGlobalDns,
   getPerfMode,
   setPerfMode,
+  getHubMarqueeEnabled,
+  setHubMarqueeEnabled,
   getSubtitleScale,
   setSubtitleScale,
 } from "@/scripts/lib/app-settings.js"
@@ -385,6 +387,18 @@ const view: TvView = {
         checked: getPerfMode(),
         onActivate: () => {
           setPerfMode(!getPerfMode())
+          void renderRows()
+        },
+      })
+
+      rows.push({
+        id: "hub-marquee",
+        icon: ICON_SPARKLES,
+        label: t("settings.hubMarquee.title"),
+        kind: "toggle",
+        checked: getHubMarqueeEnabled(),
+        onActivate: () => {
+          setHubMarqueeEnabled(!getHubMarqueeEnabled())
           void renderRows()
         },
       })

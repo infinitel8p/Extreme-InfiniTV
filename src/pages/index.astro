@@ -586,6 +586,7 @@ import {
 	import { getRecents, ensureLoaded as ensurePrefsLoaded } from "@/scripts/lib/preferences.js";
 	import { getProgrammesSync, getNowNextForChannel, loadProgrammes } from "@/scripts/lib/epg-data.js";
 	import { debounce } from "@/scripts/lib/debounce.ts";
+	import { getHubMarqueeEnabled } from "@/scripts/lib/app-settings.js";
 
 	async function reconcileFirstRun() {
 		const entries = await getEntries();
@@ -623,6 +624,10 @@ import {
 		const generation = ++marqueeGeneration;
 		marquee?.destroy();
 		marquee = null;
+		if (!getHubMarqueeEnabled()) {
+			section.hidden = true;
+			return;
+		}
 		try {
 			const { buildMarqueePool, mountMarquee, showMarqueeSkeleton } =
 				await import("@/scripts/hub/marquee.ts");

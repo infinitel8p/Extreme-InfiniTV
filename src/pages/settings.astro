@@ -693,6 +693,38 @@ const navStructure: NavSection[] = [
           <p data-i18n="settings.hubStrips.helper" class="settings-surface__helper text-xs text-fg-3">
             Choose which sections appear on your home page and what order they're in.
           </p>
+          <div class="settings-row">
+            <div class="settings-row__text">
+              <h4 data-i18n="settings.hubMarquee.title" class="text-sm font-medium leading-snug">Show featured banner</h4>
+              <p data-i18n="settings.hubMarquee.helper" class="text-xs text-fg-3">
+                The large rotating banner at the top of the home page.
+              </p>
+            </div>
+            <div class="settings-row__control">
+              <div
+                id="settings-hub-marquee"
+                class="settings-seg shrink-0"
+                role="radiogroup"
+                aria-label="Show featured banner"
+                data-i18n-attr="aria-label:settings.hubMarquee.title">
+                <button type="button" data-marquee="on"  aria-pressed="false" data-i18n="settings.hubMarquee.on"  class="hub-marquee-btn btn">On</button>
+                <button type="button" data-marquee="off" aria-pressed="false" data-i18n="settings.hubMarquee.off" class="hub-marquee-btn btn">Off</button>
+              </div>
+            </div>
+            <script is:inline>
+              try {
+                var marqueeOn = localStorage.getItem("xt_hub_marquee") !== "0";
+                var marqueeGroup = document.getElementById("settings-hub-marquee");
+                if (marqueeGroup) {
+                  var marqueeBtns = marqueeGroup.querySelectorAll(".hub-marquee-btn");
+                  for (var mIdx = 0; mIdx < marqueeBtns.length; mIdx++) {
+                    var marqueeBtnOn = marqueeBtns[mIdx].getAttribute("data-marquee") === "on";
+                    marqueeBtns[mIdx].setAttribute("aria-pressed", marqueeBtnOn === marqueeOn ? "true" : "false");
+                  }
+                }
+              } catch (e) {}
+            </script>
+          </div>
           <div class="px-5 sm:px-6 pb-5 sm:pb-6">
             <HubStripsEditor client:load />
           </div>
@@ -2674,6 +2706,8 @@ const navStructure: NavSection[] = [
       setWriteNfoEnabled,
       getPerfMode,
       setPerfMode,
+      getHubMarqueeEnabled,
+      setHubMarqueeEnabled,
       getUiSoundsEnabled,
       setUiSoundsEnabled,
       getHapticsEnabled,
@@ -3762,6 +3796,22 @@ const navStructure: NavSection[] = [
       syncPerfModeButtons()
     })
     syncPerfModeButtons()
+
+    const hubMarqueeGroup = document.getElementById("settings-hub-marquee")
+    function syncHubMarqueeButtons() {
+      const current = getHubMarqueeEnabled()
+      for (const btn of hubMarqueeGroup?.querySelectorAll(".hub-marquee-btn") || []) {
+        btn.setAttribute("aria-pressed", String((btn.dataset.marquee === "on") === current))
+      }
+    }
+    hubMarqueeGroup?.addEventListener("click", (event) => {
+      const target = /** @type {HTMLElement} */ (event.target)
+      const btn = target.closest(".hub-marquee-btn")
+      if (!btn) return
+      setHubMarqueeEnabled(btn.dataset.marquee === "on")
+      syncHubMarqueeButtons()
+    })
+    syncHubMarqueeButtons()
 
     // ---------------------------------------------------------------------
     // Interface sounds
