@@ -1311,7 +1311,7 @@ const view: TvView = {
     function updateHeroForFocusKey(focusKey: string): void {
       lastFocusKey = focusKey
       const builder = heroBuilders.get(focusKey)
-      if (builder) hero?.show(builder())
+      if (typeof builder === "function") hero?.show(builder())
     }
 
     // A lazy backdrop fetch landing after focus moved elsewhere must not repaint the hero.
