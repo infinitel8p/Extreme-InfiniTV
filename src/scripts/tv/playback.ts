@@ -30,7 +30,8 @@ import { getPlaylistDnsOverride, getEntries, xtreamCandidatesFor } from "@/scrip
 import { resolveCatchupCastDescriptor } from "@/scripts/lib/tv-cast-catchup.ts"
 import type { CatchupRequestChannel } from "@/scripts/lib/catchup-resolve.ts"
 import { buildMovieStreamUrl, buildSeriesStreamUrl, buildLiveStreamUrl } from "@/scripts/lib/stream-urls.ts"
-import { markCompleted, pushRecent, setProgress, getTrackPrefs } from "@/scripts/lib/preferences.js"
+import { scheduleLiveRecent, settleLiveRecent } from "@/scripts/lib/live-recent.ts"
+import { markCompleted, setProgress, getTrackPrefs } from "@/scripts/lib/preferences.js"
 import { beginExternalSession, externalSrcKey } from "@/scripts/lib/external-progress.ts"
 import { getPlayerBackend, getReceiverEngine, getSubtitleAutoSearch, getSubtitleScale, setSubtitleScale } from "@/scripts/lib/app-settings.js"
 import { opensubtitlesAvailable } from "@/scripts/lib/opensubtitles.ts"
@@ -799,17 +800,19 @@ function handleLiveChannelChanged(channelId: string, channelName: string): void 
       logo: sibling.logo,
     }
   }
-  pushRecent(
-    sibling?.playlistId ?? activeLiveTarget.playlistId,
-    "live",
-    Number(sibling?.id ?? channelId),
-    channelName || sibling?.name || "",
-    sibling?.logo ?? null
-  )
+  if (sibling) {
+    scheduleLiveRecent({
+      playlistId: sibling.playlistId,
+      id: sibling.id,
+      name: channelName || sibling.name || "",
+      logo: sibling.logo ?? null,
+    })
+  }
   currentEvents?.onLiveChannelChanged?.(sibling?.viewKey ?? channelId, channelName)
 }
 
 function handleFinished(finalChannelId: string | null): void {
+  settleLiveRecent()
   if (!activeLiveTarget || !finalChannelId) return
   if (finalChannelId !== activeLiveTarget.initialChannelId) {
     const finalSibling = activeLiveTarget.siblingsById.get(finalChannelId)
@@ -1271,6 +1274,7 @@ export function isPlaybackActive(): boolean {
 
 export function stopPlayback(): void {
   playGeneration++
+  settleLiveRecent()
   if (externalPlaybackActive) {
     teardownExternalSession(true)
     return
@@ -1286,13 +1290,12 @@ export async function playLive(input: TvPlayLiveInput, events: TvPlaybackEvents 
     if (isStalePlayAttempt(generation)) return false
     if (!resolved) return failPlayback()
 
-    pushRecent(
-      input.playlistId,
-      "live",
-      Number(input.channel.id),
-      input.channel.name || resolved.channel?.name || "",
-      input.channel.logo || resolved.channel?.logo || null
-    )
+    scheduleLiveRecent({
+      playlistId: input.playlistId,
+      id: input.channel.id,
+      name: input.channel.name || resolved.channel?.name || "",
+      logo: input.channel.logo || resolved.channel?.logo || null,
+    })
 
     const composite = needsCompositeIds(input.siblings, input.playlistId)
     const distinctPlaylistIds = [

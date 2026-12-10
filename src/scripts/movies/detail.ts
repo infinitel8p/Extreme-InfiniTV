@@ -13,6 +13,7 @@ import { detailHrefFor, readDetailPlaylistParam } from "@/scripts/lib/detail-hre
 import { xtreamApiFetch, resolveStreamUrl } from "@/scripts/lib/xtream-api.js"
 import { isProviderRejection } from "@/scripts/lib/stream-reject.ts"
 import { createMirrorHopper } from "@/scripts/lib/vod-mirror-hop.ts"
+import { createDwellScheduler } from "@/scripts/lib/recent-dwell.ts"
 import { isCastRoutingActive, routePlayToCast } from "@/scripts/lib/tv-cast.js"
 import { isCastableSrc, buildVodCastDescriptor } from "@/scripts/lib/tv-cast-descriptor.js"
 import { getCached, setCached } from "@/scripts/lib/cache.js"
@@ -127,6 +128,10 @@ import { mountVodPlayback } from "@/scripts/lib/vod-mount.ts"
 import { parseHttpStatusPrefix } from "@/scripts/lib/mpv-embedded.ts"
 
 const VOD_INFO_TTL_MS = 7 * 24 * 60 * 60 * 1000
+const vodRecentDwell = createDwellScheduler<{ playlistId: string; id: number; name: string; logo: string | null }>(
+  (entry) => pushRecent(entry.playlistId, "vod", entry.id, entry.name, entry.logo),
+  (entry) => `${entry.playlistId}:${entry.id}`
+)
 
 // ----------------------------
 // Refs
@@ -893,6 +898,7 @@ async function ensureEmbeddedPlayer(backend) {
 // Must run before a new pipeline touches the player: the old switcher's listeners still sit on
 // the shared media element and can re-register its own remux (one session at a time) or remount over the new one.
 function retirePreviousPlayback() {
+  vodRecentDwell.settle()
   audioSwitcher?.dispose()
   audioSwitcher = null
   audioDiscoveryController?.abort()
@@ -985,7 +991,7 @@ async function startPlayback(options = {}) {
   retirePreviousPlayback()
 
   if (detailPlaylistId) {
-    pushRecent(detailPlaylistId, "vod", movie.id, movie.name, movie.logo || null)
+    vodRecentDwell.schedule({ playlistId: detailPlaylistId, id: movie.id, name: movie.name, logo: movie.logo || null })
   }
 
   const saved = detailPlaylistId

@@ -14,6 +14,7 @@ import { detailHrefFor, readDetailPlaylistParam } from "@/scripts/lib/detail-hre
 import { xtreamApiFetch, resolveStreamUrl } from "@/scripts/lib/xtream-api.js"
 import { isProviderRejection } from "@/scripts/lib/stream-reject.ts"
 import { createMirrorHopper } from "@/scripts/lib/vod-mirror-hop.ts"
+import { createDwellScheduler } from "@/scripts/lib/recent-dwell.ts"
 import { isCastRoutingActive, routePlayToCast, castXtreamEpisodeToTv } from "@/scripts/lib/tv-cast.js"
 import { isCastableSrc, buildVodCastDescriptor } from "@/scripts/lib/tv-cast-descriptor.js"
 import { getCached, setCached } from "@/scripts/lib/cache.js"
@@ -152,6 +153,10 @@ import { mountVodPlayback } from "@/scripts/lib/vod-mount.ts"
 import { parseHttpStatusPrefix } from "@/scripts/lib/mpv-embedded.ts"
 
 const SERIES_INFO_TTL_MS = 7 * 24 * 60 * 60 * 1000
+const seriesRecentDwell = createDwellScheduler<{ playlistId: string; id: number; name: string; logo: string | null }>(
+  (entry) => pushRecent(entry.playlistId, "series", entry.id, entry.name, entry.logo),
+  (entry) => `${entry.playlistId}:${entry.id}`
+)
 
 // ----------------------------
 // Refs
@@ -1639,6 +1644,7 @@ function episodeDurationSeconds(episode) {
 // Must run before a new episode's pipeline touches the player: the old switcher's listeners
 // still sit on the shared media element and can re-register its own remux (one session at a time) or remount over the new one.
 function retirePreviousPlayback() {
+  seriesRecentDwell.settle()
   audioSwitcher?.dispose()
   audioSwitcher = null
   audioDiscoveryController?.abort()
@@ -1724,13 +1730,7 @@ async function playEpisode(episode, options = {}) {
   dismissUpNext()
 
   if (detailPlaylistId) {
-    pushRecent(
-      detailPlaylistId,
-      "series",
-      series.id,
-      series.name,
-      series.logo || null
-    )
+    seriesRecentDwell.schedule({ playlistId: detailPlaylistId, id: series.id, name: series.name, logo: series.logo || null })
   }
 
   // Marked before the Android handoff so it survives a return from the native player.

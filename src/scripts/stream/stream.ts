@@ -62,7 +62,6 @@ import {
   toggleFavorite,
   getFavoritesOrdered,
   moveFavorite,
-  pushRecent,
   getRecents,
   getViewSort,
   setViewSort,
@@ -209,6 +208,7 @@ import { decodedFrameCount, droppedFrameCount } from "@/scripts/lib/player-telem
 import { attachPlayerInsights } from "@/scripts/lib/player-stats.ts"
 import { isAutomaticRetuneReason } from "@/scripts/lib/stream-health.ts"
 import { attachQualityChip } from "@/scripts/lib/quality-badge.ts"
+import { scheduleLiveRecent, settleLiveRecent, cancelLiveRecent } from "@/scripts/lib/live-recent.ts"
 import { isCastRoutingActive, routePlayToCast, buildLiveCastContext, CAST_SUPERSEDED, castUncastableScheme } from "@/scripts/lib/tv-cast.ts"
 
 const CHANNELS_TTL_MS = 24 * 60 * 60 * 1000
@@ -4584,7 +4584,7 @@ function ensureNativeLiveSubscription() {
       if (!channelId) return
       const channel = resolveNativeChannel(all, channelId)
       if (!channel) return
-      pushRecent(channel.playlistId, "live", channel.id, channel.name, channel.logo || null)
+      scheduleLiveRecent({ playlistId: channel.playlistId, id: channel.id, name: channel.name, logo: channel.logo })
       setNowPlaying(channelKey(channel))
       return
     }
@@ -4608,6 +4608,7 @@ function ensureNativeLiveSubscription() {
     if (event.type === "xt:android-native-finished") {
       nativeLiveHandoffActive = false
       if (event.payload?.mode === "live") {
+        settleLiveRecent()
         log.info("[xt:livetv] native player finished", { finalChannelId: event.payload?.finalChannelId })
       }
     }
@@ -4709,7 +4710,7 @@ async function launchNativeLiveSession(initialChannel) {
   })
   if (launched) {
     nativeLiveHandoffActive = true
-    pushRecent(initialChannel.playlistId, "live", initialChannel.id, initialChannel.name, initialChannel.logo || null)
+    scheduleLiveRecent({ playlistId: initialChannel.playlistId, id: initialChannel.id, name: initialChannel.name, logo: initialChannel.logo })
     setNowPlaying(initialKey)
   }
   return launched
@@ -4742,6 +4743,7 @@ function releaseLocalPlaybackForHandoff() {
   clearDeadAudioWatchdog()
   hidePlaybackFailurePanel()
   lastPlayContext = null
+  settleLiveRecent()
   return heldProviderConnection
 }
 
@@ -4866,10 +4868,11 @@ async function play(target, reason = "user") {
           pushDiscordPresence(channel, "live")
           externalPlaybackActive = true
           externalPlaybackKind = externalKind
+          scheduleLiveRecent({ playlistId, id: streamId, name, logo: channel?.logo })
         } catch (err) {
+          cancelLiveRecent()
           surfaceLaunchError(err, externalKind)
         }
-        pushRecent(playlistId, "live", streamId, name, channel?.logo || null)
         setNowPlaying(key)
         return
       }
@@ -4884,7 +4887,7 @@ async function play(target, reason = "user") {
     // backend is mpv/vlc - fall through to the existing external launch below.
   }
 
-  pushRecent(playlistId, "live", streamId, name, channel?.logo || null)
+  scheduleLiveRecent({ playlistId, id: streamId, name, logo: channel?.logo })
 
   const channelLogo = channel?.logo ? safeHttpUrl(channel.logo) : null
 
@@ -5324,7 +5327,10 @@ async function playCatchup(channel, opts) {
         return descriptor
       },
     })
-    if (routed && requestSeq === catchupRequestSeq) setNowPlaying(channelKey(channel))
+    if (routed && requestSeq === catchupRequestSeq) {
+      scheduleLiveRecent({ playlistId: channel.playlistId, id: channel.id, name: channel.name, logo: channel.logo })
+      setNowPlaying(channelKey(channel))
+    }
     return routed
   }
 
@@ -5418,7 +5424,7 @@ async function playCatchup(channel, opts) {
   hideTimeshiftChip()
   timeshiftChipLastUpdateAt = 0
 
-  pushRecent(channel.playlistId, "live", channel.id, channel.name, channel.logo || null)
+  scheduleLiveRecent({ playlistId: channel.playlistId, id: channel.id, name: channel.name, logo: channel.logo })
   setNowPlaying(channelKey(channel))
   catchupSession = {
     kind,

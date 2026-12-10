@@ -8,6 +8,7 @@ import { buildMovieStreamUrl, buildSeriesStreamUrl } from "@/scripts/lib/stream-
 import { getActivePlaylistIdSync, getConnectionLimitWarning } from "@/scripts/lib/account-info.js"
 import { getPlaylistDnsOverride } from "@/scripts/lib/creds.js"
 import { detailHrefFor } from "@/scripts/lib/detail-href.ts"
+import { scheduleLiveRecent, settleLiveRecent } from "@/scripts/lib/live-recent.ts"
 import {
   isCastableSrc,
   buildVodCastDescriptor,
@@ -248,6 +249,7 @@ export function updateCastSession(patch: Partial<CastSession>): void {
 
 export function clearCastSession(): void {
   castGeneration += 1
+  settleLiveRecent()
   writeSessionStorage(SESSION_STORAGE_KEY, null)
   removeLocalStorage(SESSION_BACKUP_STORAGE_KEY)
   dispatchDocumentEvent(CAST_SESSION_EVENT)
@@ -695,6 +697,16 @@ export async function castPlay(
   touchTvDevice(storedDevice.id)
   lastPlayRequest = { deviceId: storedDevice.id, descriptor, context }
   void pushAmbientManifest(storedDevice)
+  const liveContext = context?.liveContext
+  const channelId = liveContext?.channelIds[liveContext.index]
+  if (descriptor.isLive && liveContext && channelId != null) {
+    scheduleLiveRecent({
+      playlistId: liveContext.playlistId,
+      id: channelId,
+      name: descriptor.title,
+      logo: descriptor.logo,
+    })
+  }
 }
 
 /** Replays the last successful castPlay for this device, for the pill's error-state Retry button. */
