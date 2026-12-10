@@ -3,7 +3,7 @@ import Layout from "@/layouts/Layout.astro";
 import SearchInput from "@/components/SearchInput.astro";
 import SortMenu from "@/components/SortMenu.astro";
 import CategoryPickerDialog from "@/components/CategoryPickerDialog.astro";
-import { IconAdjustmentsHorizontal, IconChevronDown, IconDice5, IconX } from "@tabler/icons-svelte";
+import { IconAdjustmentsHorizontal, IconChevronDown, IconDice5, IconRefresh, IconX } from "@tabler/icons-svelte";
 ---
 
 <Layout pageTitle="Movies">
@@ -110,12 +110,30 @@ import { IconAdjustmentsHorizontal, IconChevronDown, IconDice5, IconX } from "@t
 		</div>
 
 		<!-- Status row -->
-		<div
-			id="movie-list-status"
-			data-i18n="list.noPlaylistSelected"
-			class="px-1 text-xs text-fg-3 tabular-nums shrink-0">
-			No playlist selected.
+		<div class="flex items-center gap-2 shrink-0">
+			<div
+				id="movie-list-status"
+				data-i18n="list.noPlaylistSelected"
+				class="flex-1 min-w-0 px-1 text-xs text-fg-3 tabular-nums">
+				No playlist selected.
+			</div>
+			<button
+				id="movie-update-btn"
+				type="button"
+				hidden
+				aria-label="Update movie list"
+				title="Update movie list"
+				data-i18n-attr="aria-label:movies.update.action;title:movies.update.action"
+				class="rounded-xl border border-line bg-bg px-3 py-2 min-h-11 min-w-11 text-sm text-fg-2 inline-flex items-center justify-center gap-1.5 shrink-0
+					hover:bg-surface-2 focus-visible:bg-surface-2 focus-visible:border-accent
+					transition-colors aria-disabled:opacity-60 aria-disabled:cursor-default
+					data-[busy=true]:[&_svg]:motion-safe:animate-spin">
+				<IconRefresh aria-hidden="true" stroke={2} class="size-4" />
+				<span data-i18n="livetv.update.button">Update</span>
+			</button>
 		</div>
+
+		<div id="movie-merge-status" hidden class="flex flex-wrap items-center gap-2 px-1 shrink-0"></div>
 
 		<!-- Poster grid. -->
 		<section

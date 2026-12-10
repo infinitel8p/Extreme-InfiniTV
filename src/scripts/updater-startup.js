@@ -1,12 +1,12 @@
 // Tauri auto-updater. Runs once per browser session on Tauri desktop builds
-// where the updater plugin can actually replace the binary: Windows (NSIS)
-// and Linux (AppImage). On Linux the plugin gates internally on the
+// where the updater plugin can actually replace the binary: Windows (NSIS),
+// Linux (AppImage) and macOS. On Linux the plugin gates internally on the
 // `APPIMAGE` env var, so a deb / rpm install will throw a clear error and
 // the catch below logs it without disrupting the page. MS Store builds are
 // excluded too - an NSIS installer must not be applied over an MSIX install.
-// macOS is excluded until signing + notarization are set up.
+// macOS only when the app can replace itself (not translocated / on a DMG).
 //
-// Everywhere else (web, Android, macOS, MS Store), a GitHub-release check
+// Everywhere else (web, Android, blocked macOS, MS Store), a GitHub-release check
 // runs instead and surfaces a one-toast-per-version notification pointing
 // people at Settings > About. Snap/Flatpak skip this file entirely: their
 // store owns updates, and Flathub flags a reachable self-update path.
@@ -30,10 +30,19 @@ try {
     isTauri = !!window.__TAURI_INTERNALS__ || !!window.__TAURI__
 } catch {}
 
-function isAutoUpdatePlatform() {
+async function isAutoUpdatePlatform() {
     if (!isTauri) return false
     const ua = navigator.userAgent || ""
     if (ua.includes("Windows")) return true
+    if (/Macintosh|Mac OS X/.test(ua) && !/iPhone|iPad|iPod/.test(ua)) {
+        try {
+            const { invoke } = await import("@tauri-apps/api/core")
+            return !(await invoke("updater_self_update_blocker"))
+        } catch (err) {
+            log.warn("updater_self_update_blocker failed:", err)
+            return false
+        }
+    }
     // The Android WebView UA also contains "Linux" + "X11" markers, so gate
     // Linux on the absence of "Android" to keep the mobile build out.
     if (ua.includes("Linux") && !ua.includes("Android")) return true
@@ -110,7 +119,7 @@ async function maybeRunAutoUpdate() {
     if (!markSessionChecked()) return
     if (await sandboxRuntime()) return
 
-    if (isAutoUpdatePlatform() && !(await isStoreBuild())) {
+    if ((await isAutoUpdatePlatform()) && !(await isStoreBuild())) {
         if (!getAutoUpdateEnabled()) return
         try {
             await runAutoUpdate()

@@ -1,6 +1,8 @@
 // IndexedDB-backed catalog cache with in-memory hydration layer
 import { log } from "@/scripts/lib/log.js"
 import { createTimedIdbOpener } from "@/scripts/lib/idb-open.ts"
+import { playbackStartingUp } from "@/scripts/lib/playback-startup.ts"
+import { yieldToMainThread } from "@/scripts/lib/yield-main.ts"
 
 const PREFIX = "xt_cache:"
 const DB_NAME = "xt_cache"
@@ -269,14 +271,46 @@ export function getCached(entryId, kind) {
   return { data: e.data, fetchedAt: e.fetchedAt, age, stale: age > e.ttl }
 }
 
+const _blockedWrites = new Set()
+
+/** Drops every later write to (entryId, kind) until allowCacheWrites; used while a kind is switched off. */
+export function blockCacheWrites(entryId, kind) {
+  _blockedWrites.add(makeKey(entryId, kind))
+}
+
+export function allowCacheWrites(entryId, kind) {
+  _blockedWrites.delete(makeKey(entryId, kind))
+}
+
+let _writeGate = null
+
+/** Registers a (entryId, kind) => boolean check consulted before every catalog write. */
+export function setCacheWriteGate(gate) {
+  _writeGate = gate
+}
+
+function writeBlocked(entryId, kind) {
+  return _blockedWrites.has(makeKey(entryId, kind)) || (_writeGate !== null && !_writeGate(entryId, kind))
+}
+
 export function setCached(entryId, kind, data, ttlMs) {
   if (!entryId) return
+  if (writeBlocked(entryId, kind)) return
   const key = makeKey(entryId, kind)
   const payload = { data, fetchedAt: Date.now(), ttl: ttlMs }
   _mem.set(key, payload)
   idbPut(key, payload).catch((e) =>
     log.warn("[xt:cache] IDB write failed:", e)
   )
+}
+
+/** Writes unless a newer record landed after this fetch began; returns whether it wrote. */
+export function setCachedIfNotNewer(entryId, kind, data, ttlMs, fetchStartedAt) {
+  if (writeBlocked(entryId, kind)) return false
+  const current = _mem.get(makeKey(entryId, kind))
+  if (current && current.fetchedAt > fetchStartedAt && current.fetchedAt <= Date.now()) return false
+  setCached(entryId, kind, data, ttlMs)
+  return true
 }
 
 /**
@@ -361,8 +395,11 @@ export async function cachedFetch(entryId, kind, ttlMs, fetcher, opts = {}) {
   if (existing) return existing
   const run = Promise.resolve().then(async () => {
     try {
+      const fetchStartedAt = Date.now()
       const data = await fetcher()
-      setCached(entryId, kind, data, ttlMs)
+      await yieldToMainThread()
+      setCachedIfNotNewer(entryId, kind, data, ttlMs, fetchStartedAt)
+      await yieldToMainThread()
       return { data, fromCache: false, age: 0, stale: false }
     } finally {
       _inflightFetch.delete(inflightKey)
@@ -381,19 +418,49 @@ const _revalidating = new Map()
 const _revalidateFailedAt = new Map()
 const REVALIDATE_BACKOFF_MS = 30 * 1000
 
+const REVALIDATE_IDLE_TIMEOUT_MS = 10_000
+const REVALIDATE_STARTUP_POLL_MS = 1500
+const REVALIDATE_STARTUP_MAX_POLLS = 20
+
+function whenIdle() {
+  return new Promise((resolve) => {
+    if (typeof window !== "undefined" && typeof window.requestIdleCallback === "function") {
+      window.requestIdleCallback(() => resolve(), { timeout: REVALIDATE_IDLE_TIMEOUT_MS })
+    } else {
+      setTimeout(resolve, 0)
+    }
+  })
+}
+
+async function deferUntilQuiet() {
+  await whenIdle()
+  for (let poll = 0; poll < REVALIDATE_STARTUP_MAX_POLLS && playbackStartingUp(); poll++) {
+    await new Promise((resolve) => setTimeout(resolve, REVALIDATE_STARTUP_POLL_MS))
+    await whenIdle()
+  }
+}
+
+/** Tells every view that (entryId, kind) holds fresh rows, after custom dependents are invalidated. */
+export async function notifyCatalogRefreshed(entryId, kind) {
+  if (kind === "live" || kind === "m3u") await invalidateCustomDependents(entryId)
+  try {
+    document.dispatchEvent(new CustomEvent(EVT_REVALIDATED, { detail: { entryId, kind } }))
+  } catch {}
+}
+
 function revalidateInBackground(entryId, kind, ttlMs, fetcher) {
   const key = makeKey(entryId, kind)
   if (_revalidating.has(key)) return _revalidating.get(key)
   const promise = (async () => {
     try {
+      await deferUntilQuiet()
+      const fetchStartedAt = Date.now()
       const data = await fetcher()
-      setCached(entryId, kind, data, ttlMs)
+      await yieldToMainThread()
+      const wrote = setCachedIfNotNewer(entryId, kind, data, ttlMs, fetchStartedAt)
+      await yieldToMainThread()
       _revalidateFailedAt.delete(key)
-      try {
-        document.dispatchEvent(
-          new CustomEvent(EVT_REVALIDATED, { detail: { entryId, kind } })
-        )
-      } catch {}
+      if (wrote) await notifyCatalogRefreshed(entryId, kind)
     } catch (e) {
       _revalidateFailedAt.set(key, Date.now())
       log.warn("[xt:cache] revalidate failed:", kind, e?.message || e)
@@ -496,6 +563,32 @@ export function invalidate(entryId, kind) {
   const key = makeKey(entryId, kind)
   _mem.delete(key)
   idbDelete(key).catch(() => {})
+}
+
+// ---------------------------------------------------------------------------
+// Android memory pressure: drop the enrichment kinds' in-memory hydration
+// (they re-hydrate from IDB on demand), keeping the live/vod/series catalog
+// resident since Live TV/Movies/Series read it on every render.
+// ---------------------------------------------------------------------------
+const MEMORY_PRESSURE_KIND_PREFIXES = ["vod_info_", "series_info_", "tvdb_", "enriched_"]
+
+export function releaseMemoryPressureCache() {
+  let removed = 0
+  for (const key of [..._mem.keys()]) {
+    if (!key.startsWith(PREFIX)) continue
+    const colonIndex = key.indexOf(":", PREFIX.length)
+    if (colonIndex < 0) continue
+    const kind = key.slice(colonIndex + 1)
+    if (MEMORY_PRESSURE_KIND_PREFIXES.some((prefix) => kind.startsWith(prefix))) {
+      _mem.delete(key)
+      removed++
+    }
+  }
+  return removed
+}
+
+if (typeof document !== "undefined") {
+  document.addEventListener("xt:memory-pressure", () => releaseMemoryPressureCache())
 }
 
 /** Newest fetchedAt across kinds for one playlist (in-memory only). */
