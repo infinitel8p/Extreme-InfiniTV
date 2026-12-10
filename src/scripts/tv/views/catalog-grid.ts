@@ -1,6 +1,8 @@
 // Shared TV grid view for /tv/movies and /tv/series: cache-first catalog paint,
 // category/genre + query + hide-watched + sort filtering, row-windowed grid.
 
+import { isKindOffEverywhere } from "@/scripts/lib/entry-kinds.ts"
+import { mountCatalogUpdateButton } from "@/scripts/lib/catalog-update-button.ts"
 import { categoryVisibleFor } from "@/scripts/lib/category-visibility.ts"
 import { nextPaint, takeLastOpenedEntry, type TvView, type TvViewContext } from "@/scripts/tv/router"
 import { t, LOCALE_EVENT, getActiveLocale } from "@/scripts/lib/i18n"
@@ -226,6 +228,7 @@ export function createCatalogGridView(kind: CatalogKind): TvView {
       let mergedPlaylistIds: string[] = []
       let isMerged = false
       let anyXtreamSource = false
+      let kindOffEverywhere = false
       const titleById = new Map<string, string>()
       let allRows: CatalogRow[] = []
       let genreSetsByPlaylist = new Map<string, Map<GenreId, Set<number>>>()
@@ -261,6 +264,7 @@ export function createCatalogGridView(kind: CatalogKind): TvView {
         focusSectionId: `tv-${kind}-filters`,
         hideWatchedLabel: t("list.hideWatched"),
         searchPlaceholder: t(config.searchPlaceholderKey),
+        updateLabel: t("livetv.update.button"),
         onCategory: () => openCategoryDialog(),
         onSort: () => openSortDialog(),
         onToggleHideWatched: () => {
@@ -277,6 +281,8 @@ export function createCatalogGridView(kind: CatalogKind): TvView {
           applyFilter()
         },
       })
+
+      const stopUpdateButton = mountCatalogUpdateButton(filterBar.updateButton, kind, { statusEl: countEl, onRefreshEnd: () => void applyFilter() })
 
       const grid = adopted?.grid ?? createGrid({ focusSectionId: `tv-${kind}-grid`, railId: `tv-${kind}-grid`, onCardMounted })
 
@@ -511,7 +517,11 @@ export function createCatalogGridView(kind: CatalogKind): TvView {
         const generation = ++filterGeneration
         if (!allRows.length) {
           const missingXtream = isMerged ? !anyXtreamSource : !activeCreds?.user || !activeCreds?.pass
-          const emptyMessage = missingXtream ? t(config.requiresXtreamKey) : t(config.emptyKey)
+          const emptyMessage = kindOffEverywhere
+            ? t(`kinds.off.${kind}`)
+            : missingXtream
+              ? t(config.requiresXtreamKey)
+              : t(config.emptyKey)
           displayedRows = []
           chipInfoByRowId = new Map()
           grid.setEntries(EMPTY_GRID_SOURCE, emptyMessage)
@@ -883,10 +893,17 @@ export function createCatalogGridView(kind: CatalogKind): TvView {
           const entryCreds = entryToCreds(entry)
           return !!entryCreds.user && !!entryCreds.pass
         })
+        kindOffEverywhere = isKindOffEverywhere(mergedEntries.length ? mergedEntries : [active], kind)
         genreSetsByPlaylist = new Map()
         hasRenderedOnce = false
         activeCreds = await loadCreds()
         if (destroyed) return
+
+        if (kindOffEverywhere) {
+          allRows = []
+          await applyFilter()
+          return
+        }
 
         await ensurePrefsLoaded()
         if (destroyed) return
@@ -913,6 +930,7 @@ export function createCatalogGridView(kind: CatalogKind): TvView {
 
       return () => {
         destroyed = true
+        stopUpdateButton()
         stopRemountOnMergedChange()
         window.removeEventListener("keydown", noteInteraction, true)
         window.removeEventListener("pointerdown", noteInteraction, true)

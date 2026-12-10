@@ -1,4 +1,5 @@
-import { selectEntry, removeEntry, loadCreds, getActiveEntry, setEntryMergedVisible } from "./creds.js"
+import { selectEntry, removeEntry, loadCreds, getActiveEntry, setEntryMergedVisible, getEntryById, setEntryKindEnabled } from "./creds.js"
+import { isKindEnabled } from "./entry-kinds.ts"
 import { getNewestCacheTime } from "./cache.js"
 import { readCachedLiveChannels } from "./live-catalog.ts"
 import { buildLiveStreamUrl } from "./stream-urls.ts"
@@ -35,6 +36,20 @@ function editHrefFor(entry) {
 /** The playlist editor is a classic-only surface (see tv-routes.ts); custom playlists have no other edit path. */
 function editUnreachableOnTv(entry) {
   return entry.type === "custom" && document.documentElement.dataset.tvUi === "1"
+}
+
+const expandedHealthEntryIds = new Set()
+let pendingKindFocus = null
+
+function takeKindFocusTarget(entryId, previousPanel) {
+  const active = document.activeElement
+  if (active instanceof HTMLElement && previousPanel?.contains(active) && active.dataset.role === "kind-toggle") {
+    return active.dataset.kind || null
+  }
+  const pending = pendingKindFocus
+  if (!pending || pending.entryId !== entryId || Date.now() - pending.at > 5000) return null
+  if (active && active !== document.body && !previousPanel?.contains(active)) return null
+  return pending.kind
 }
 
 const COMPACT_ICON_ACTION_CLASS =
@@ -344,10 +359,12 @@ export function renderPlaylistRow({
     if (expanded) {
       panel.classList.add("hidden")
       info.setAttribute("aria-expanded", "false")
+      expandedHealthEntryIds.delete(entry._id)
       return
     }
     panel.classList.remove("hidden")
     info.setAttribute("aria-expanded", "true")
+    if (!isCompact) expandedHealthEntryIds.add(entry._id)
     // Keyboard/D-pad clicks carry detail 0; TV builds always move focus into the panel.
     const isKeyboardActivation =
       ev.detail === 0 ||
@@ -411,6 +428,18 @@ export function renderPlaylistRow({
   }
 
   outer.append(row, panel)
+  if (!isCompact && expandedHealthEntryIds.has(entry._id)) {
+    const kindToFocus = takeKindFocusTarget(entry._id, document.getElementById(panel.id))
+    panel.classList.remove("hidden")
+    info.setAttribute("aria-expanded", "true")
+    paintPlaylistHealthInto(panel, entry, { isCompact, isActive, onAfterRemove })
+    if (kindToFocus) {
+      queueMicrotask(() => {
+        const toggleEl = panel.querySelector(`[data-role="kind-toggle"][data-kind="${kindToFocus}"]`)
+        if (toggleEl instanceof HTMLElement) toggleEl.focus({ preventScroll: true })
+      })
+    }
+  }
   if (!isCompact && editUnreachableOnTv(entry)) {
     const editNote = document.createElement("p")
     editNote.className = "px-4 pb-2 text-2xs text-fg-3"
@@ -478,11 +507,12 @@ function healthRow(label, value, tone, title) {
 function paintPlaylistHealthInto(panel, entry, opts = {}) {
   const { isCompact = false, isActive = false, onAfterRemove } = opts
   // Remember the focused footer control so replaceChildren() does not drop focus to body.
-  const focusedRole =
-    document.activeElement instanceof HTMLElement &&
-    panel.contains(document.activeElement)
-      ? document.activeElement.dataset.role || null
+  const focusedEl =
+    document.activeElement instanceof HTMLElement && panel.contains(document.activeElement)
+      ? document.activeElement
       : null
+  const focusedRole = focusedEl?.dataset.role || null
+  const focusedKind = focusedEl?.dataset.kind || null
   const h = getPlaylistHealth(entry._id)
 
   const accountTone =
@@ -570,27 +600,43 @@ function paintPlaylistHealthInto(panel, entry, opts = {}) {
   list.appendChild(healthRow(t("settings.health.account"), accountLabel, accountTone))
   list.appendChild(healthRow(t("settings.health.connections"), conns, connsTone))
   list.appendChild(healthRow(t("settings.health.expiry"), expiryText, expiryTone))
-  list.appendChild(
-    healthRow(
-      t("settings.health.live"),
-      liveText,
-      h.catalog.live.fetchedAt ? "good" : "neutral"
-    )
-  )
-  list.appendChild(
-    healthRow(
-      t("settings.health.vod"),
-      vodText,
-      h.catalog.vod.fetchedAt ? "good" : "neutral"
-    )
-  )
-  list.appendChild(
-    healthRow(
-      t("settings.health.series"),
-      seriesText,
-      h.catalog.series.fetchedAt ? "good" : "neutral"
-    )
-  )
+  const repaintWithFreshEntry = async () => {
+    const fresh = await getEntryById(entry._id)
+    paintPlaylistHealthInto(panel, fresh || entry, opts)
+  }
+  const kindRow = (kind, labelKey, text) => {
+    const enabled = isKindEnabled(entry, kind)
+    const tone = enabled && h.catalog[kind].fetchedAt ? "good" : "neutral"
+    if (entry.type !== "xtream") return healthRow(t(labelKey), text, tone)
+    const value = document.createElement("span")
+    value.className = "inline-flex items-center gap-2"
+    const valueText = document.createElement("span")
+    valueText.textContent = enabled ? text : t("kinds.off")
+    const toggle = document.createElement("button")
+    toggle.type = "button"
+    toggle.dataset.role = "kind-toggle"
+    toggle.dataset.kind = kind
+    toggle.setAttribute("role", "switch")
+    toggle.setAttribute("aria-checked", String(enabled))
+    toggle.setAttribute("aria-label", t(labelKey))
+    toggle.textContent = enabled ? t("kinds.turnOff") : t("kinds.turnOn")
+    toggle.className =
+      "inline-flex min-h-11 items-center whitespace-nowrap rounded-lg border border-line bg-bg px-3 text-xs text-fg-2 hover:bg-surface-2 focus-visible:bg-surface-2 focus-visible:border-accent transition-colors"
+    toggle.addEventListener("click", async (ev) => {
+      ev.stopPropagation()
+      pendingKindFocus = { entryId: entry._id, kind, at: Date.now() }
+      toggle.disabled = true
+      const current = await getEntryById(entry._id)
+      const result = await setEntryKindEnabled(entry._id, kind, !isKindEnabled(current || entry, kind))
+      if (!result.ok && result.reason === "last-kind") toastError(t("kinds.lastOne"))
+      await repaintWithFreshEntry()
+    })
+    value.append(valueText, toggle)
+    return healthRow(t(labelKey), value, tone)
+  }
+  list.appendChild(kindRow("live", "settings.health.live", liveText))
+  list.appendChild(kindRow("vod", "settings.health.vod", vodText))
+  list.appendChild(kindRow("series", "settings.health.series", seriesText))
   list.appendChild(
     healthRow(
       t("settings.health.epg"),
@@ -789,7 +835,8 @@ function paintPlaylistHealthInto(panel, entry, opts = {}) {
   }
 
   if (focusedRole) {
-    const refocusEl = panel.querySelector(`[data-role="${focusedRole}"]`)
+    const kindSelector = focusedKind ? `[data-kind="${focusedKind}"]` : ""
+    const refocusEl = panel.querySelector(`[data-role="${focusedRole}"]${kindSelector}`)
     if (refocusEl instanceof HTMLElement) refocusEl.focus({ preventScroll: true })
   }
 }

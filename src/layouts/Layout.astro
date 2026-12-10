@@ -42,6 +42,28 @@ const appMode = import.meta.env.PUBLIC_APP_MODE || ""
       )
     }
     <script is:inline>
+      (function () {
+        try {
+          var playlistState = JSON.parse(localStorage.getItem("xt_playlists") || "null")
+          if (!playlistState || !playlistState.entries) return
+          var mergedSet = playlistState.entries.filter(function (entry) {
+            return entry._id === playlistState.selectedId || entry.mergedVisible
+          })
+          if (!mergedSet.length) return
+          ;["live", "vod", "series"].forEach(function (kind) {
+            var offEverywhere = mergedSet.every(function (entry) {
+              return entry.type === "xtream" && entry.disabledKinds && entry.disabledKinds.indexOf(kind) !== -1
+            })
+            if (offEverywhere) document.documentElement.setAttribute("data-kind-off-" + kind, "1")
+          })
+          var rootEl = document.documentElement
+          if (rootEl.hasAttribute("data-kind-off-vod") && rootEl.hasAttribute("data-kind-off-series")) {
+            rootEl.setAttribute("data-kind-off-recent", "1")
+          }
+        } catch (e) {}
+      })()
+    </script>
+    <script is:inline>
       try {
         if (sessionStorage.getItem("xt_splash_done") === "1") {
           document.documentElement.setAttribute("data-splash-done", "");

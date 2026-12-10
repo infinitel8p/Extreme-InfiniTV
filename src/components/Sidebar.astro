@@ -32,6 +32,8 @@ const items = [
   { href: "/downloads",       key: "nav.downloads",     label: "Downloads",       Icon: IconDownload,     match: (p) => p === "/downloads" || p.startsWith("/downloads/"), id: "nav-downloads" },
 ]
 
+const navKindByHref = { "/livetv": "live", "/movies": "vod", "/series": "series", "/epg": "live", "/recently-added": "recent" }
+
 const tabItems = [
   items.find((i) => i.href === "/"),
   items.find((i) => i.href === "/livetv"),
@@ -167,6 +169,7 @@ const settingsActive = path === "/settings" || path.startsWith("/settings/")
       return (
         <a
           href={href}
+          data-nav-kind={navKindByHref[href]}
           id={id}
           aria-label={label}
           aria-current={active ? "page" : undefined}
@@ -356,7 +359,7 @@ const settingsActive = path === "/settings" || path.startsWith("/settings/")
         const active = match(path)
         const isDownloads = id === "mobile-more-downloads"
         return (
-          <li>
+          <li data-nav-kind={navKindByHref[href]}>
             <a
               href={href}
               id={id}
@@ -417,6 +420,7 @@ const settingsActive = path === "/settings" || path.startsWith("/settings/")
       return (
         <a
           href={href}
+          data-nav-kind={navKindByHref[href]}
           aria-label={label}
           aria-current={active ? "page" : undefined}
           data-i18n-attr={`aria-label:${key}`}
@@ -492,6 +496,7 @@ const settingsActive = path === "/settings" || path.startsWith("/settings/")
       return (
         <a
           href={href}
+          data-nav-kind={navKindByHref[href]}
           aria-label={label}
           aria-current={active ? "page" : undefined}
           data-i18n-attr={`aria-label:${key}`}

@@ -427,6 +427,19 @@ describe("exportAll", () => {
 })
 
 describe("importAll", () => {
+  it("round-trips an Xtream playlist's disabledKinds through export then import", async () => {
+    credsState = {
+      entries: [{ _id: "xt-1", type: "xtream", title: "Live only", disabledKinds: ["vod", "series"] }],
+      selectedId: "xt-1",
+    }
+    const snapshot = await exportAll()
+    credsState = { entries: [], selectedId: "" }
+
+    await importAll(snapshot)
+
+    expect(credsState.entries[0].disabledKinds).toEqual(["vod", "series"])
+  })
+
   it("round-trips a custom playlist's document through export then import", async () => {
     localContentStore.set("cust-1", customDoc)
     const snapshot = await exportAll()

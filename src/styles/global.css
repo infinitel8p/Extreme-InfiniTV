@@ -3869,3 +3869,10 @@ html[data-native-video="on"] [data-mpv-embedded][data-web-fullscreen="true"] {
 #tv-cast-remote :is(a, button, input, summary, [tabindex]):focus-visible,
 #tv-device-picker :is(a, button, input, summary, [tabindex]):focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; }
 html[data-tv] #xt-cast-pill button:focus-visible { outline-offset: -3px; }
+
+html[data-kind-off-live] [data-nav-kind="live"],
+html[data-kind-off-vod] [data-nav-kind="vod"],
+html[data-kind-off-series] [data-nav-kind="series"],
+html[data-kind-off-recent] [data-nav-kind="recent"] {
+  display: none !important;
+}

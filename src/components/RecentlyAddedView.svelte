@@ -3,7 +3,9 @@
   import { onMount } from "svelte"
   import { t, LOCALE_EVENT } from "@/scripts/lib/i18n.js"
   import { getMergedEntries } from "@/scripts/lib/creds.js"
-  import { hydrateMergedRows, readMergedRows } from "@/scripts/lib/merged-catalog.ts"
+  import { hydrateMergedRows, readMergedRows, getMergedSources } from "@/scripts/lib/merged-catalog.ts"
+  import { isKindOffEverywhere } from "@/scripts/lib/entry-kinds.ts"
+  import { isKindReady } from "@/scripts/lib/kind-ready.ts"
   import { detailHrefFor } from "@/scripts/lib/detail-href.ts"
   import { filterRowsByCategoryPrefs, CATEGORY_PREFS_EVENTS } from "@/scripts/lib/category-visibility.ts"
   import {
@@ -27,6 +29,8 @@
   /** @type {Array<{ts:number, kind:"vod"|"series", item:any}>} */
   let merged = $state([])
   let loading = $state(true)
+  let kindsOff = $state(false)
+  let warmupKicked = false
   let renderLimit = $state(PAGE_SIZE)
 
   const visible = $derived(
@@ -78,6 +82,12 @@
       loading = false
       return
     }
+    kindsOff = isKindOffEverywhere(mergedEntries, "vod") && isKindOffEverywhere(mergedEntries, "series")
+    if (kindsOff) {
+      merged = []
+      loading = false
+      return
+    }
 
     const buildMerged = () => {
       const vod = visibleRows("vod")
@@ -92,8 +102,10 @@
     }
 
     const hydrations = [hydrateMergedRows("vod"), hydrateMergedRows("series")]
-    const allCached =
-      readMergedRows("vod").rows.length > 0 && readMergedRows("series").rows.length > 0
+    const sources = getMergedSources()
+    const allCached = sources.every(
+      (source) => isKindReady(source.playlistId, "vod") && isKindReady(source.playlistId, "series")
+    )
 
     if (allCached) {
       // Paint from memory now; hydration below only refreshes stale rows.
@@ -108,8 +120,8 @@
       buildMerged()
       loading = false
     }
-    if (!merged.length) {
-      // Cache may be cold - kick a warmup so the catalog populates.
+    if (!merged.length && !allCached && !warmupKicked) {
+      warmupKicked = true
       warmupActive().catch(() => {})
     }
   }
@@ -127,8 +139,9 @@
     reload()
     const onLocale = () => { locale++ }
     const handlers = {
-      "xt:active-changed": reload,
-      "xt:merged-changed": reload,
+      "xt:active-changed": () => { warmupKicked = false; reload() },
+      "xt:merged-changed": () => { warmupKicked = false; reload() },
+      "xt:kinds-changed": reload,
       [CATALOG_WARMED_EVENT]: reload,
       ...Object.fromEntries(CATEGORY_PREFS_EVENTS.map((eventName) => [eventName, reload])),
       [LOCALE_EVENT]: onLocale,
@@ -166,7 +179,11 @@
     {/each}
   </div>
 
-  {#if loading && !merged.length}
+  {#if kindsOff}
+    <div data-kinds-off class="rounded-2xl border border-line bg-surface px-5 py-8 text-sm text-fg-2">
+      {tr("kinds.off.recent")}
+    </div>
+  {:else if loading && !merged.length}
     <div class="text-sm text-fg-3 px-1">{tr("common.loading")}</div>
   {:else if !merged.length}
     <div class="rounded-2xl border border-line bg-surface px-5 py-8 text-sm text-fg-2">

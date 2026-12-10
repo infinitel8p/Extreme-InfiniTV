@@ -1,5 +1,6 @@
 // @ts-nocheck - migrated to TS shell; strict typing pending follow-up
 // EPG schedule grid view.
+import { KINDS_CHANGED_EVENT, isKindOffEverywhere } from "@/scripts/lib/entry-kinds.ts"
 import { log } from "@/scripts/lib/log.js"
 import {
   loadCreds,
@@ -24,7 +25,7 @@ import {
   readMergedRows,
   ensureMergedRows,
 } from "@/scripts/lib/merged-catalog.ts"
-import { hasCachedLiveChannels } from "@/scripts/lib/live-catalog.ts"
+import { isKindReady } from "@/scripts/lib/kind-ready.ts"
 import { channelMatchesCategory, channelPassesCategoryFilter } from "@/scripts/lib/merged-live.ts"
 import { xtreamApiFetch } from "@/scripts/lib/xtream-api.js"
 import { mapXtreamLiveRows, parseCategoriesToMap } from "@/scripts/lib/catalog-mappers.js"
@@ -1289,7 +1290,7 @@ async function loadMergedChannelRows(entries, generation) {
   await hydrateMergedRows("live")
   if (generation !== initGeneration) return null
   let rows = readMergedRows("live").rows
-  if (!rows.length || !mergedPlaylistIds.every((playlistId) => hasCachedLiveChannels(playlistId))) {
+  if (!rows.length || !mergedPlaylistIds.every((playlistId) => isKindReady(playlistId, "live"))) {
     showLoadingSkeleton(t("epg.loadingChannels"))
     const result = await ensureMergedRows("live")
     if (generation !== initGeneration) return null
@@ -1327,6 +1328,10 @@ async function init() {
 
   const mergedEntries = await getMergedEntries()
   if (generation !== initGeneration) return
+  if (isKindOffEverywhere(mergedEntries, "live")) {
+    showStatus(t("kinds.off.live"))
+    return
+  }
   if (mergedEntries.length >= 2) {
     const mergedRows = await loadMergedChannelRows(mergedEntries, generation)
     if (!mergedRows || generation !== initGeneration) return
@@ -1517,6 +1522,13 @@ setInterval(() => {
 }, 60 * 1000)
 
 document.addEventListener("xt:active-changed", () => {
+  programmesByPlaylist = new Map()
+  allChannels = []
+  init()
+})
+
+document.addEventListener(KINDS_CHANGED_EVENT, (event) => {
+  if (event.detail?.kind !== "live") return
   programmesByPlaylist = new Map()
   allChannels = []
   init()

@@ -55,7 +55,7 @@ fn dir_is_writable(dir: &Path) -> bool {
     }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn updater_self_update_blocker() -> Result<Option<String>, String> {
     if !cfg!(target_os = "macos") {
         return Ok(None);

@@ -15,6 +15,7 @@
   } from "@/scripts/lib/preferences.js"
   import { getCached, hydrate as hydrateCache } from "@/scripts/lib/cache.js"
   import { readCachedLiveChannels, hasCachedLiveChannels } from "@/scripts/lib/live-catalog.ts"
+  import { isKindEnabledFor } from "@/scripts/lib/kind-ready.ts"
   import { cachedImg } from "@/scripts/lib/img-cache.ts"
 
   const STRIP_LIMIT = 8
@@ -114,7 +115,7 @@
     }
     const liveList = readCachedLiveChannels(activeId)
     const liveById = new Map(liveList.map((channel) => [Number(channel.id), channel]))
-    const liveCacheAvailable = hasCachedLiveChannels(activeId)
+    const liveCacheAvailable = hasCachedLiveChannels(activeId) || !isKindEnabledFor(activeId, "live")
 
     const progress = getMergedContinueWatching(playlistIds, STRIP_LIMIT).map((row) => ({
       ts: row.updatedAt || 0,

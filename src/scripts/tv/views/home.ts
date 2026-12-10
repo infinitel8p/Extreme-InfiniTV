@@ -1,3 +1,4 @@
+import { isKindReady, isKindEnabledFor } from "@/scripts/lib/kind-ready.ts"
 import { takeLastOpenedEntry, type TvView, type TvViewContext } from "@/scripts/tv/router"
 import { navigate } from "astro:transitions/client"
 import { t, LOCALE_EVENT, getActiveLocale } from "@/scripts/lib/i18n"
@@ -1740,13 +1741,16 @@ const view: TvView = {
       // warm-IndexedDB reload spends its slow time right here, inside hydrateCache,
       // before warmupActive (scheduled idle, after first paint) ever runs.
       const catalogWasHot =
-        !!getCached(activePlaylistId, "vod") &&
-        !!getCached(activePlaylistId, "series") &&
-        (!!getCached(activePlaylistId, "live") || !!getCached(activePlaylistId, "m3u"))
+        isKindReady(activePlaylistId, "vod") &&
+        isKindReady(activePlaylistId, "series") &&
+        isKindReady(activePlaylistId, "live")
       if (!catalogWasHot) {
         document.dispatchEvent(
           new CustomEvent(CATALOG_WARMING_START_EVENT, {
-            detail: { playlistId: activePlaylistId, kinds: ["live", "vod", "series"] },
+            detail: {
+              playlistId: activePlaylistId,
+              kinds: (["live", "vod", "series"] as const).filter((kind) => isKindEnabledFor(activePlaylistId, kind)),
+            },
           })
         )
       }

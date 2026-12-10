@@ -1,5 +1,6 @@
 // @ts-nocheck - migrated to TS shell; strict typing pending follow-up
 // Live TV channel list, search, category picker, EPG and Video.js player.
+import { KINDS_CHANGED_EVENT } from "@/scripts/lib/entry-kinds.ts"
 import { log, redactUrl } from "@/scripts/lib/log.js"
 import {
   loadCreds,
@@ -18,7 +19,10 @@ import {
   xtreamCandidatesFor,
   MERGED_CHANGED_EVENT,
 } from "@/scripts/lib/creds.js"
-import { hasCachedLiveChannels } from "@/scripts/lib/live-catalog.ts"
+import { isKindOffEverywhere } from "@/scripts/lib/entry-kinds.ts"
+import { isKindReady } from "@/scripts/lib/kind-ready.ts"
+import { CHANNELS_TTL_MS } from "@/scripts/lib/catalog-ttl.ts"
+import { CATALOG_REFRESH_EVENT, getCatalogRefreshState, refreshRunningLabel, updateChannelList, hasRefreshTargets } from "@/scripts/lib/catalog-refresh.ts"
 import {
   rowKey,
   stampRowsWithPlaylist,
@@ -211,7 +215,6 @@ import { attachQualityChip } from "@/scripts/lib/quality-badge.ts"
 import { scheduleLiveRecent, settleLiveRecent, cancelLiveRecent } from "@/scripts/lib/live-recent.ts"
 import { isCastRoutingActive, routePlayToCast, buildLiveCastContext, CAST_SUPERSEDED, castUncastableScheme } from "@/scripts/lib/tv-cast.ts"
 
-const CHANNELS_TTL_MS = 24 * 60 * 60 * 1000
 // One "page" of the side EPG panel's past window; the "Load earlier" button loads another, up to a 7-day cap.
 const EPG_SIDE_PANEL_PAST_WINDOW_MS = 24 * 60 * 60 * 1000
 const EPG_SIDE_PANEL_MAX_PAST_DAYS = 7
@@ -376,6 +379,7 @@ async function reconcileFirstRun() {
 
 document.addEventListener("xt:entries-updated", () => {
   reconcileFirstRun()
+  void syncUpdateAvailability()
 })
 
 document.addEventListener("xt:active-changed", () => {
@@ -387,6 +391,11 @@ document.addEventListener("xt:active-changed", () => {
   loadChannels()
 })
 
+document.addEventListener(KINDS_CHANGED_EVENT, (event) => {
+  if (event.detail?.kind !== "live") return
+  loadChannels()
+})
+
 document.addEventListener(MERGED_CHANGED_EVENT, () => {
   loadChannels()
 })
@@ -395,8 +404,15 @@ document.addEventListener("xt:cache-revalidated", (e) => {
   const detail = /** @type {CustomEvent} */ (e).detail
   if (!detail || !inMergedSet(detail.entryId)) return
   if (detail.kind !== "live" && detail.kind !== "m3u") return
-  loadChannels()
+  const refreshState = getCatalogRefreshState()
+  if (refreshState.running && refreshState.kind === "live") return
+  reloadChannelsKeepingFocus()
 })
+
+function reloadChannelsKeepingFocus() {
+  const focusBefore = captureListFocus()
+  void loadChannels().then(() => restoreListFocus(focusBefore))
+}
 
 subscribeExternalPlayerExit(() => {
   if (!externalPlaybackActive) return
@@ -1726,8 +1742,76 @@ function scheduleApplyFilter() {
   })
 }
 
+let lastShownCount = 0
+const updateBtn = /** @type {HTMLButtonElement|null} */ (document.getElementById("channel-update-btn"))
+
+let updateListShown = false
+let updateTargetsAvailable = false
+
+function setUpdateButtonVisible(visible) {
+  updateListShown = visible
+  if (updateBtn) updateBtn.hidden = !(updateListShown && updateTargetsAvailable)
+}
+
+async function syncUpdateAvailability() {
+  updateTargetsAvailable = await hasRefreshTargets("live")
+  setUpdateButtonVisible(updateListShown)
+}
+
+function refreshStatusLabel() {
+  return refreshRunningLabel("live")
+}
+
+function syncUpdateButton() {
+  if (!updateBtn) return
+  const refreshState = getCatalogRefreshState()
+  const liveBusy = refreshState.running && refreshState.kind === "live"
+  updateBtn.setAttribute("aria-disabled", String(refreshState.running))
+  updateBtn.setAttribute("aria-busy", String(liveBusy))
+  updateBtn.dataset.busy = String(liveBusy)
+}
+
+updateBtn?.addEventListener("click", () => {
+  if (getCatalogRefreshState().running) return
+  void updateChannelList()
+})
+
+document.addEventListener(CATALOG_REFRESH_EVENT, (event) => {
+  const { running, outcome } = /** @type {CustomEvent} */ (event).detail
+  syncUpdateButton()
+  if (!running && outcome?.kind === "live" && outcome.total > outcome.failed.length) {
+    reloadChannelsKeepingFocus()
+    return
+  }
+  if (listStatus && updateListShown) renderListStatus(lastShownCount)
+})
+
+/** Focused channel row (by key) before an in-place repaint, so focus can be put back after it. */
+function captureListFocus() {
+  const active = document.activeElement
+  if (!active || !viewport?.contains(active)) return null
+  const idx = Number(/** @type {HTMLElement} */ (active.closest("[data-idx]"))?.dataset.idx)
+  const row = Number.isInteger(idx) ? filtered[idx] : null
+  return row ? { key: channelKey(row), idx } : null
+}
+
+function restoreListFocus(captured) {
+  if (!captured || !filtered.length) return
+  const active = document.activeElement
+  if (active && active !== document.body) return
+  const idx = filtered.findIndex((row) => channelKey(row) === captured.key)
+  focusByIdx(idx >= 0 ? idx : Math.min(captured.idx, filtered.length - 1))
+}
+
 function renderListStatus(shownCount) {
   if (!listStatus) return
+  lastShownCount = shownCount
+  setUpdateButtonVisible(true)
+  const refreshLabel = refreshStatusLabel()
+  if (refreshLabel) {
+    listStatus.textContent = refreshLabel
+    return
+  }
   // Only the overlay removes rows, so the difference is exactly the hidden count.
   const providerTotal = mergedMode ? mergedTotalCount : providerChannels.length
   const hiddenCount = Math.max(0, providerTotal - all.length)
@@ -1843,9 +1927,18 @@ async function ensureCategoryMap() {
 
 
 function showEmptyState() {
+  setUpdateButtonVisible(false)
   if (listStatus) {
     listStatus.innerHTML = `No playlist selected. <a href="/login" class="text-accent underline">Add one</a>.`
   }
+  filtered = []
+  if (spacer) spacer.style.height = "0px"
+  if (viewport) viewport.innerHTML = ""
+}
+
+function showLiveOffState() {
+  setUpdateButtonVisible(false)
+  if (listStatus) listStatus.textContent = t("kinds.off.live")
   filtered = []
   if (spacer) spacer.style.height = "0px"
   if (viewport) viewport.innerHTML = ""
@@ -1986,6 +2079,7 @@ function maybeAutoplayFromUrl() {
 
 async function loadChannels() {
   log.log("[xt:livetv] loadChannels enter")
+  void syncUpdateAvailability()
   if (!listStatus || !viewport) {
     log.warn("[xt:livetv] loadChannels: missing DOM nodes", {
       listStatus: !!listStatus,
@@ -1997,6 +2091,10 @@ async function loadChannels() {
   const entries = await getMergedEntries()
   if (generation !== loadGeneration) return
   if (await switchToDeepLinkPlaylist(entries)) return
+  if (isKindOffEverywhere(entries, "live")) {
+    showLiveOffState()
+    return
+  }
   if (entries.length >= 2) {
     await loadMergedChannels(entries, generation)
     return
@@ -2058,7 +2156,7 @@ async function loadMergedChannels(entries, generation) {
     listStatus.textContent = t("stream.loading")
     if (!viewport?.querySelector("[data-skeleton]")) renderChannelSkeletons()
   }
-  if (cached.sources.every((source) => hasCachedLiveChannels(source.playlistId))) return
+  if (cached.sources.every((source) => isKindReady(source.playlistId, "live"))) return
 
   const result = await ensureMergedRows("live")
   if (generation !== loadGeneration) return
@@ -2068,6 +2166,7 @@ async function loadMergedChannels(entries, generation) {
   }
   if (!result.rows.length && result.errors.size) {
     mountVirtualList([])
+    setUpdateButtonVisible(false)
     renderProviderError(listStatus, {
       providerName: activePlaylistTitle,
       kind: "channels",
@@ -2208,6 +2307,7 @@ async function loadActiveChannels(active, generation) {
     if (generation !== loadGeneration) return
     log.error("[xt:livetv] loadChannels threw:", e)
     mountVirtualList([])
+    setUpdateButtonVisible(false)
     renderProviderError(listStatus, {
       providerName: activePlaylistTitle,
       kind: "channels",

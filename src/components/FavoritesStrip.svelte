@@ -15,6 +15,7 @@
   } from "@/scripts/lib/preferences.js"
   import { getCached, hydrate as hydrateCache } from "@/scripts/lib/cache.js"
   import { readCachedLiveChannels, hasCachedLiveChannels } from "@/scripts/lib/live-catalog.ts"
+  import { isKindEnabledFor } from "@/scripts/lib/kind-ready.ts"
   import { kindLabel, isKindFallbackName, KIND_ICON_SVG } from "@/scripts/lib/kinds.js"
   import { cachedImg } from "@/scripts/lib/img-cache.ts"
   import { interleaveByPlaylist } from "@/scripts/lib/grid-filter.ts"
@@ -87,7 +88,7 @@
           series,
         ])
       ),
-      liveCacheAvailable: hasCachedLiveChannels(playlistId),
+      liveCacheAvailable: hasCachedLiveChannels(playlistId) || !isKindEnabledFor(playlistId, "live"),
     }
   }
 

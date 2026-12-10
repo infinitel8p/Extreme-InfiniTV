@@ -308,7 +308,10 @@ function focusFirstAvailable(main: HTMLElement): void {
     target.focus()
     return
   }
-  document.querySelector<HTMLElement>('#tv-nav a[data-tv-nav-active="true"]')?.focus()
+  const navItems = Array.from(document.querySelectorAll<HTMLElement>("#tv-nav a[data-tv-nav-item]"))
+  const visibleItems = navItems.filter((item) => item.offsetParent !== null)
+  const activeItem = visibleItems.find((item) => item.dataset.tvNavActive === "true")
+  ;(activeItem ?? visibleItems[0])?.focus()
 }
 
 function restoreFocus(): void {

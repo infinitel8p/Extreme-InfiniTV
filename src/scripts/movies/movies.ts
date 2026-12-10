@@ -1,6 +1,9 @@
 // @ts-nocheck - migrated to TS shell; strict typing pending follow-up
 // Movies / VOD listing page (route: /movies). Detail/playback lives on
 // /movies/detail?id=<id> via src/scripts/movies/detail.ts.
+import { KINDS_CHANGED_EVENT, isKindOffEverywhere } from "@/scripts/lib/entry-kinds.ts"
+import { isKindEnabledFor } from "@/scripts/lib/kind-ready.ts"
+import { mountCatalogUpdateButton } from "@/scripts/lib/catalog-update-button.ts"
 import { log } from "@/scripts/lib/log.js"
 import {
   getActiveEntry,
@@ -77,6 +80,8 @@ if (typeof history !== "undefined") history.scrollRestoration = "manual"
 // ----------------------------
 const gridEl = document.getElementById("movie-grid")
 const listStatus = document.getElementById("movie-list-status")
+const updateButton = document.getElementById("movie-update-btn") as HTMLButtonElement | null
+if (updateButton) mountCatalogUpdateButton(updateButton, "vod", { statusEl: listStatus, onRefreshEnd: () => (all.length ? applyFilter() : void loadMovies()) })
 const mergeStatusEl = document.getElementById("movie-merge-status")
 const mergeIndicator = mergeStatusEl
   ? createMergedLoadIndicator({
@@ -924,6 +929,14 @@ async function loadMovies() {
     return
   }
 
+  if (isKindOffEverywhere(entries, "vod")) {
+    listStatus.textContent = t("kinds.off.vod")
+    mergeIndicator?.clear()
+    filtered = []
+    renderGrid()
+    return
+  }
+
   const cached = readMergedRows("vod")
   const paintedFromCache = cached.rows.length > 0
   if (paintedFromCache) {
@@ -935,7 +948,8 @@ async function loadMovies() {
   }
   for (const playlistId of mergedPlaylistIds) {
     const hasRows = (cached.byPlaylist.get(playlistId) || []).length > 0
-    mergeIndicator?.setStatus(playlistId, hasRows ? "cached" : "loading")
+    const kindOff = !isKindEnabledFor(playlistId, "vod")
+    mergeIndicator?.setStatus(playlistId, hasRows || kindOff ? "cached" : "loading")
   }
 
   const { rows, errors, byPlaylist, newestFetchedAt, anyStale, sources, isMerged } = await ensureMergedRows("vod", {
@@ -987,6 +1001,12 @@ if (listStatus && /no playlist selected/i.test(listStatus.textContent || "")) {
 document.addEventListener("xt:active-changed", () => {
   if (personFilter.isActive()) personFilter.clear()
   personSuggest.clear()
+  gridRestore.reset()
+  loadMovies()
+})
+
+document.addEventListener(KINDS_CHANGED_EVENT, (event) => {
+  if (event.detail?.kind !== "vod") return
   gridRestore.reset()
   loadMovies()
 })

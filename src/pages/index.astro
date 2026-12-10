@@ -105,6 +105,7 @@ import {
 			class="grid gap-3 sm:gap-4 shrink-0">
 			<a
 				href="/livetv"
+				data-nav-kind="live"
 				aria-label="Watch Live TV" data-i18n-attr="aria-label:aria.watchLiveTv"
 				style="animation-delay: 50ms;"
 				class="tile-enter group relative flex flex-col justify-between
@@ -145,6 +146,7 @@ import {
 
 			<a
 				href="/movies"
+				data-nav-kind="vod"
 				aria-label="Browse Movies" data-i18n-attr="aria-label:aria.browseMovies"
 				style="animation-delay: 150ms;"
 				class="tile-enter group relative overflow-hidden flex flex-col justify-between
@@ -177,6 +179,7 @@ import {
 
 			<a
 				href="/series"
+				data-nav-kind="series"
 				aria-label="Browse Series" data-i18n-attr="aria-label:aria.browseSeries"
 				style="animation-delay: 250ms;"
 				class="tile-enter group relative overflow-hidden flex flex-col justify-between
@@ -291,6 +294,13 @@ import {
 	#hub-tiles {
 		grid-template-columns: repeat(3, minmax(0, 1fr));
 		grid-template-rows: auto;
+	}
+	html[data-kind-off-live] #hub-tiles,
+	html[data-kind-off-vod] #hub-tiles,
+	html[data-kind-off-series] #hub-tiles {
+		grid-template-columns: none;
+		grid-auto-flow: column;
+		grid-auto-columns: minmax(0, 1fr);
 	}
 	#hub-tiles > a {
 		grid-row: auto;

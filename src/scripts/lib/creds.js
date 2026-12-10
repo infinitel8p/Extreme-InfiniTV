@@ -39,6 +39,9 @@
 // `mergedVisible` (optional, every type) flags the playlist for the merged
 // catalog view (active playlist + every flagged entry); absent when unset.
 //
+// `disabledKinds` (xtream only) lists content kinds ("live" | "vod" | "series") that are
+// never downloaded for the playlist; absent = all on. See setEntryKindEnabled.
+//
 // Tauri builds persist via @tauri-apps/plugin-store; web/SSR via localStorage
 // + cookies. Old "xt_host" / "xt_port" / "xt_user" / "xt_pass" keys are
 // auto-migrated into one entry on first read.
@@ -47,6 +50,7 @@ import { log } from "@/scripts/lib/log.js"
 import { ACCENT_PRESETS, getGlobalDns, DNS_EVENT } from "@/scripts/lib/app-settings.js"
 import { normalizeDnsInput, resolveDnsOverride } from "@/scripts/lib/dns-config.ts"
 import { Store } from "@tauri-apps/plugin-store"
+import { KINDS_CHANGED_EVENT, isContentKind, isKindEnabled, nextDisabledKinds, sanitizeDisabledKinds, isKindOffEverywhere, CONTENT_KINDS } from "@/scripts/lib/entry-kinds.ts"
 
 export const isTauri =
   typeof window !== "undefined" &&
@@ -150,6 +154,7 @@ const mirrorPin = new Map()
 // the xt:active-changed event, so getActiveDnsOverride() can stay sync.
 let cachedActiveEntry = null
 let cachedMergedEntries = []
+let cachedAllEntries = []
 
 /** Mirror-aware candidate list for an xtream entry: primary first, then mirrors.
  *  Returns flat {host, port, user, pass, liveContainer} shape each. Empty for non-xtream. */
@@ -318,6 +323,10 @@ async function writeRaw(data) {
     log.error("[xt:creds] localStorage/cookie write failed:", e)
   }
   migrationPromise = Promise.resolve(data)
+  if (Array.isArray(data?.entries)) {
+    cachedAllEntries = data.entries
+    syncKindVisibility(selectMergedEntries(data.entries, data.selectedId))
+  }
 }
 
 export async function readSecret(key) {
@@ -447,7 +456,9 @@ async function ensureMigrated() {
 // Public entries API
 // ---------------------------------------------------------------------------
 export async function getState() {
-  return await ensureMigrated()
+  const state = await ensureMigrated()
+  if (Array.isArray(state?.entries)) cachedAllEntries = state.entries
+  return state
 }
 
 export async function getEntries() {
@@ -468,7 +479,48 @@ export function selectMergedEntries(entries, selectedId) {
 export async function getMergedEntries() {
   const state = await getState()
   cachedMergedEntries = selectMergedEntries(state.entries, state.selectedId)
+  cachedAllEntries = state.entries
+  syncKindVisibility(cachedMergedEntries)
+  purgeDisabledKindCaches(state.entries)
   return cachedMergedEntries
+}
+
+export function getEntryByIdSync(entryId) {
+  for (const entry of cachedAllEntries) if (entry._id === entryId) return entry
+  return null
+}
+
+import("./cache.js").then((cache) => {
+  cache.setCacheWriteGate?.((entryId, kind) => {
+    if (!isContentKind(kind)) return true
+    const entry = getEntryByIdSync(entryId)
+    return !entry || isKindEnabled(entry, kind)
+  })
+}).catch(() => {})
+
+let disabledCachesPurged = false
+
+function purgeDisabledKindCaches(entries) {
+  if (disabledCachesPurged) return
+  disabledCachesPurged = true
+  const stale = entries.filter((entry) => entry?.disabledKinds?.length)
+  if (!stale.length) return
+  import("./cache.js").then((cache) => {
+    for (const entry of stale) for (const kind of entry.disabledKinds) cache.invalidate(entry._id, kind)
+  }).catch(() => {})
+}
+
+function syncKindVisibility(mergedEntries) {
+  const root = typeof document !== "undefined" ? document.documentElement : null
+  if (!root) return
+  for (const kind of CONTENT_KINDS) {
+    const attribute = `data-kind-off-${kind}`
+    if (isKindOffEverywhere(mergedEntries, kind)) root.setAttribute(attribute, "1")
+    else root.removeAttribute(attribute)
+  }
+  const recentOff = isKindOffEverywhere(mergedEntries, "vod") && isKindOffEverywhere(mergedEntries, "series")
+  if (recentOff) root.setAttribute("data-kind-off-recent", "1")
+  else root.removeAttribute("data-kind-off-recent")
 }
 
 export async function getMergedPlaylistIds() {
@@ -491,20 +543,85 @@ export function isMergedModeSync() {
   return cachedMergedEntries.length >= 2
 }
 
-export async function setEntryMergedVisible(id, visible) {
+let entryWriteChain = Promise.resolve()
+
+function serializeEntryWrite(task) {
+  const run = entryWriteChain.then(task, task)
+  entryWriteChain = run.catch(() => {})
+  return run
+}
+
+export function setEntryMergedVisible(id, visible) {
+  return serializeEntryWrite(async () => {
+    const state = await getState()
+    if (!state.entries.some((entry) => entry._id === id)) return
+    const mergedVisible = !!visible
+    const entries = state.entries.map((entry) => {
+      if (entry._id !== id) return entry
+      const next = { ...entry }
+      if (mergedVisible) next.mergedVisible = true
+      else delete next.mergedVisible
+      return next
+    })
+    await writeRaw({ ...state, entries })
+    dispatch(EVT_ENTRIES_UPDATED)
+    dispatch(EVT_MERGED_CHANGED, { entryId: id, mergedVisible })
+  })
+}
+
+export function setEntryKindEnabled(id, kind, enabled) {
+  return serializeEntryWrite(() => writeKindEnabled(id, kind, enabled))
+}
+
+async function writeKindEnabled(id, kind, enabled) {
+  if (!isContentKind(kind)) return { ok: false, reason: "invalid-kind" }
   const state = await getState()
-  if (!state.entries.some((entry) => entry._id === id)) return
-  const mergedVisible = !!visible
+  const target = state.entries.find((entry) => entry._id === id)
+  if (!target || target.type !== "xtream") return { ok: false, reason: "unsupported" }
+  const nextKinds = nextDisabledKinds(target, kind, !!enabled)
+  if (!nextKinds) return { ok: false, reason: "last-kind" }
+  const wasEnabled = !(target.disabledKinds || []).includes(kind)
+  if (wasEnabled === !!enabled) return { ok: true, changed: false }
   const entries = state.entries.map((entry) => {
     if (entry._id !== id) return entry
     const next = { ...entry }
-    if (mergedVisible) next.mergedVisible = true
-    else delete next.mergedVisible
+    if (nextKinds.length) next.disabledKinds = nextKinds
+    else delete next.disabledKinds
     return next
   })
   await writeRaw({ ...state, entries })
+  if (!enabled) await dropKindCache(id, kind)
   dispatch(EVT_ENTRIES_UPDATED)
-  dispatch(EVT_MERGED_CHANGED, { entryId: id, mergedVisible })
+  dispatch(KINDS_CHANGED_EVENT, { entryId: id, kind, enabled: !!enabled })
+  if (enabled) void downloadEnabledKind(id, kind)
+  return { ok: true, changed: true }
+}
+
+async function dropKindCache(id, kind) {
+  try {
+    const { blockCacheWrites, invalidate, invalidatePrefix, invalidateCustomDependents } = await import("./cache.js")
+    blockCacheWrites(id, kind)
+    invalidate(id, kind)
+    if (kind === "live") {
+      invalidatePrefix(id, "epg_parsed")
+      invalidateCustomDependents(id).catch(() => {})
+    }
+  } catch (err) {
+    log.warn("[xt:creds] kind cache drop failed:", err?.message || err)
+  }
+}
+
+async function downloadEnabledKind(id, kind) {
+  try {
+    const { allowCacheWrites } = await import("./cache.js")
+    allowCacheWrites(id, kind)
+    const { refreshCatalogKind } = await import("./catalog.js")
+    dispatch("xt:catalog-warming-start", { playlistId: id, kinds: [kind] })
+    await refreshCatalogKind(id, kind)
+    dispatch("xt:catalog-warmed", { playlistId: id })
+  } catch (err) {
+    log.warn("[xt:creds] kind download failed:", err?.message || err)
+  }
 }
 
 /** Any stored entry by id, active or not. */
@@ -549,6 +666,9 @@ export async function addEntry(partial) {
   if (!entry.accent) delete entry.accent
   if (entry.mergedVisible) entry.mergedVisible = true
   else delete entry.mergedVisible
+  const disabledKinds = sanitizeDisabledKinds(entry.disabledKinds, entry.type)
+  if (disabledKinds.length) entry.disabledKinds = disabledKinds
+  else delete entry.disabledKinds
   if (!entry.title) {
     entry.title =
       entry.type === "xtream"
@@ -647,6 +767,11 @@ export async function updateEntry(id, patch) {
       if (merged.mergedVisible) merged.mergedVisible = true
       else delete merged.mergedVisible
     }
+    if ("disabledKinds" in merged) {
+      const disabledKinds = sanitizeDisabledKinds(merged.disabledKinds, merged.type)
+      if (disabledKinds.length) merged.disabledKinds = disabledKinds
+      else delete merged.disabledKinds
+    }
     if (merged.type === "xtream" || (!patch?.type && e.type === "xtream")) {
       if ("mirrors" in merged) merged.mirrors = sanitizeMirrors(merged.mirrors)
       if ("liveContainer" in merged) {
@@ -674,9 +799,18 @@ export async function updateEntry(id, patch) {
  * Caller is responsible for sanitising the input shape before calling.
  * @param {{ entries: any[], selectedId: string }} state
  */
+function sanitizeRestoredKinds(entry) {
+  if (!entry || typeof entry !== "object" || !("disabledKinds" in entry)) return entry
+  const next = { ...entry }
+  const disabledKinds = sanitizeDisabledKinds(entry.disabledKinds, entry.type)
+  if (disabledKinds.length) next.disabledKinds = disabledKinds
+  else delete next.disabledKinds
+  return next
+}
+
 export async function restoreState(state) {
   const safe = {
-    entries: Array.isArray(state?.entries) ? state.entries : [],
+    entries: Array.isArray(state?.entries) ? state.entries.map(sanitizeRestoredKinds) : [],
     selectedId: typeof state?.selectedId === "string" ? state.selectedId : "",
   }
   await writeRaw(safe)
@@ -736,6 +870,7 @@ if (typeof document !== "undefined") {
     }
     warmDnsProxyForActive()
   })
+  document.addEventListener("astro:after-swap", () => syncKindVisibility(cachedMergedEntries))
   getActiveEntry().then(warmDnsProxyForActive).catch(() => {})
   getMergedEntries().catch(() => {})
 }

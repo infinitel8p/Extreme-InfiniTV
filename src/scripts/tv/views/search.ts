@@ -1,4 +1,5 @@
 // TV search: one input feeding three ranked rails (channels, movies, series).
+import { isKindOffEverywhere } from "@/scripts/lib/entry-kinds.ts"
 import { nextPaint, type TvView, type TvViewContext } from "@/scripts/tv/router"
 import { t, LOCALE_EVENT } from "@/scripts/lib/i18n"
 import { getActiveEntry, getMergedEntries } from "@/scripts/lib/creds.js"
@@ -622,6 +623,10 @@ const view: TvView = {
       isMerged = mergedPlaylistIds.length >= 2
 
       createRails()
+      const searchEntries = mergedEntries.length ? mergedEntries : [active]
+      if (channelsRail && isKindOffEverywhere(searchEntries, "live")) channelsRail.el.hidden = true
+      if (moviesRail && isKindOffEverywhere(searchEntries, "vod")) moviesRail.el.hidden = true
+      if (seriesRail && isKindOffEverywhere(searchEntries, "series")) seriesRail.el.hidden = true
       updateStaticText()
 
       await ensurePrefsLoaded()

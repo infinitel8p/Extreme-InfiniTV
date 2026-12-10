@@ -4,7 +4,7 @@ import { debounce } from "@/scripts/lib/debounce.ts"
 import { registerFocusSection, keepFocusedInView } from "@/scripts/tv/focus"
 import { attachDialogSpatialNav } from "@/scripts/lib/dialog-spatial-nav"
 import { createVirtualRows, type VirtualRowsHandle } from "@/scripts/tv/ui/virtual-rows"
-import { ICON_CHEVRON_DOWN, ICON_CHECK, ICON_SEARCH } from "@/scripts/lib/icons"
+import { ICON_CHEVRON_DOWN, ICON_CHECK, ICON_SEARCH, ICON_REFRESH } from "@/scripts/lib/icons"
 
 const QUERY_DEBOUNCE_MS = 150
 // Above this count the option list mounts only the rows near the focused one - a 2000-category
@@ -38,6 +38,7 @@ export interface FilterBarOptions {
   focusSectionId: string
   hideWatchedLabel: string
   searchPlaceholder?: string
+  updateLabel?: string
   onCategory(): void
   onSort(): void
   onToggleHideWatched(): void
@@ -46,6 +47,7 @@ export interface FilterBarOptions {
 
 export interface FilterBarHandle {
   el: HTMLElement
+  updateButton: HTMLButtonElement
   setState(state: FilterBarState, labels: FilterBarLabels): void
   destroy(): void
 }
@@ -234,7 +236,21 @@ export function createFilterBar(options: FilterBarOptions): FilterBarHandle {
   const debouncedQuery = debounce((value: string) => options.onQuery(value), QUERY_DEBOUNCE_MS)
   searchInput.addEventListener("input", () => debouncedQuery(searchInput.value))
 
-  el.append(categoryChip, sortChip, hideWatchedChip, searchWrap)
+  const updateButton = document.createElement("button")
+  updateButton.type = "button"
+  updateButton.hidden = true
+  updateButton.dataset.focusKey = "filter:update"
+  updateButton.className = `${CHIP_BASE_CLASS} border border-line text-fg-2 aria-disabled:opacity-60 data-[busy=true]:[&_svg]:motion-safe:animate-spin`
+  if (options.updateLabel) updateButton.setAttribute("aria-label", options.updateLabel)
+  const updateIcon = document.createElement("span")
+  updateIcon.className = "inline-flex shrink-0"
+  updateIcon.setAttribute("aria-hidden", "true")
+  updateIcon.innerHTML = ICON_REFRESH
+  const updateText = document.createElement("span")
+  updateText.textContent = options.updateLabel ?? ""
+  updateButton.append(updateIcon, updateText)
+
+  el.append(categoryChip, sortChip, hideWatchedChip, searchWrap, updateButton)
 
   const unregisterSection = registerFocusSection(options.focusSectionId, el, {
     enterTo: "last-focused",
@@ -265,5 +281,5 @@ export function createFilterBar(options: FilterBarOptions): FilterBarHandle {
     el.remove()
   }
 
-  return { el, setState, destroy }
+  return { el, updateButton, setState, destroy }
 }

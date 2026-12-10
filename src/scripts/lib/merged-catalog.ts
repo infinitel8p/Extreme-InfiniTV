@@ -6,6 +6,7 @@ import {
   isMergedModeSync,
 } from "@/scripts/lib/creds.js"
 import { getCached, hydrate } from "@/scripts/lib/cache.js"
+import { isKindEnabled } from "@/scripts/lib/entry-kinds.ts"
 import { readCachedLiveChannels } from "@/scripts/lib/live-catalog.ts"
 import {
   concatInPlaylistOrder,
@@ -56,6 +57,12 @@ export function mergedEntryTitle(playlistId: string): string {
   return getMergedSources().find((source) => source.playlistId === playlistId)?.title || ""
 }
 
+function disabledPlaylistIds(kind: CatalogKind): Set<string> {
+  const ids = new Set<string>()
+  for (const entry of getMergedEntriesSync() as any[]) if (!isKindEnabled(entry, kind)) ids.add(entry._id)
+  return ids
+}
+
 export function readMergedRows(
   kind: CatalogKind,
   opts: { includeHidden?: boolean } = {},
@@ -64,7 +71,12 @@ export function readMergedRows(
   const byPlaylist = new Map<string, any[]>()
   let newestFetchedAt: number | null = null
   let anyStale = false
+  const disabledIds = disabledPlaylistIds(kind)
   for (const source of sources) {
+    if (disabledIds.has(source.playlistId)) {
+      byPlaylist.set(source.playlistId, [])
+      continue
+    }
     const hits =
       kind === "live"
         ? [getCached(source.playlistId, "live"), getCached(source.playlistId, "m3u")]
@@ -101,7 +113,9 @@ export function readMergedRows(
 export async function hydrateMergedRows(kind: CatalogKind): Promise<void> {
   const kinds = kind === "live" ? ["live", "m3u"] : [kind]
   const jobs: Promise<unknown>[] = []
+  const disabledIds = disabledPlaylistIds(kind)
   for (const source of getMergedSources()) {
+    if (disabledIds.has(source.playlistId)) continue
     for (const cacheKind of kinds) jobs.push(hydrate(source.playlistId, cacheKind))
   }
   await Promise.allSettled(jobs)
@@ -118,6 +132,7 @@ export async function ensureMergedRows(
   const errors = new Map<string, unknown>()
   await Promise.allSettled(
     entries.map(async (entry: any) => {
+      if (!isKindEnabled(entry, kind)) return
       try {
         const rows = await ensure(entryToCreds(entry), entry._id, {
           force: opts.force,

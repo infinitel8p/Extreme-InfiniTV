@@ -13,6 +13,7 @@
   } from "@/scripts/lib/preferences.js"
   import { getCached, hydrate as hydrateCache } from "@/scripts/lib/cache.js"
   import { readCachedLiveChannels, hasCachedLiveChannels } from "@/scripts/lib/live-catalog.ts"
+  import { isKindReady, isKindEnabledFor } from "@/scripts/lib/kind-ready.ts"
   import { kindLabel, isKindFallbackName, KIND_ICON_SVG } from "@/scripts/lib/kinds.js"
   import { cachedImg } from "@/scripts/lib/img-cache.ts"
 
@@ -111,7 +112,7 @@
               item,
             ])
           ),
-          liveCacheAvailable: hasCachedLiveChannels(playlistId),
+          liveCacheAvailable: hasCachedLiveChannels(playlistId) || !isKindEnabledFor(playlistId, "live"),
         })
       }
 
@@ -157,11 +158,7 @@
     const hydrations = [...needed].flatMap(([playlistId, kinds]) =>
       [...kinds].map((kind) => hydrateCache(playlistId, kind))
     )
-    const allCached = raw.every((row) =>
-      row.kind === "live"
-        ? hasCachedLiveChannels(row.playlistId)
-        : !!getCached(row.playlistId, row.kind)
-    )
+    const allCached = raw.every((row) => isKindReady(row.playlistId, row.kind))
 
     if (allCached) {
       // Paint from memory now; hydration below only refreshes stale rows.

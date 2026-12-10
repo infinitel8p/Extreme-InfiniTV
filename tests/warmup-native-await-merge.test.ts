@@ -65,6 +65,7 @@ vi.mock("@/scripts/lib/cache.js", () => ({
   hydrate: async () => {},
   getCached: () => null,
   setCached: () => {},
+  setCachedIfNotNewer: () => true,
   invalidateCustomDependents: async () => [],
   hasInflightFetch: () => false,
 }))
@@ -73,7 +74,7 @@ vi.mock("@/scripts/lib/catalog.js", () => ({
   ensureLive: async () => [],
   ensureVod: async () => [],
   ensureSeries: async () => [],
-  m3uToChannelList: () => [],
+  ingestM3UPlaylist: async () => [],
   CHANNELS_TTL_MS: 1000,
   VOD_TTL_MS: 1000,
   SERIES_TTL_MS: 1000,

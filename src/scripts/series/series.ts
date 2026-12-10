@@ -1,5 +1,8 @@
 // @ts-nocheck - migrated to TS shell; strict typing pending follow-up
 // Series listing page (route: /series).
+import { KINDS_CHANGED_EVENT, isKindOffEverywhere } from "@/scripts/lib/entry-kinds.ts"
+import { isKindEnabledFor } from "@/scripts/lib/kind-ready.ts"
+import { mountCatalogUpdateButton } from "@/scripts/lib/catalog-update-button.ts"
 import { log } from "@/scripts/lib/log.js"
 import {
   getActiveEntry,
@@ -85,6 +88,8 @@ if (typeof history !== "undefined") history.scrollRestoration = "manual"
 // ----------------------------
 const gridEl = document.getElementById("series-grid")
 const listStatus = document.getElementById("series-list-status")
+const updateButton = document.getElementById("series-update-btn") as HTMLButtonElement | null
+if (updateButton) mountCatalogUpdateButton(updateButton, "series", { statusEl: listStatus, onRefreshEnd: () => (all.length ? applyFilter() : void loadSeries()) })
 const mergeStatusEl = document.getElementById("series-merge-status")
 const mergeIndicator = mergeStatusEl
   ? createMergedLoadIndicator({
@@ -1129,6 +1134,14 @@ async function loadSeries() {
     return
   }
 
+  if (isKindOffEverywhere(entries, "series")) {
+    listStatus.textContent = t("kinds.off.series")
+    mergeIndicator?.clear()
+    filtered = []
+    renderGrid()
+    return
+  }
+
   const cached = readMergedRows("series")
   const paintedFromCache = cached.rows.length > 0
   if (paintedFromCache) {
@@ -1141,7 +1154,8 @@ async function loadSeries() {
   }
   for (const playlistId of mergedPlaylistIds) {
     const hasRows = (cached.byPlaylist.get(playlistId) || []).length > 0
-    mergeIndicator?.setStatus(playlistId, hasRows ? "cached" : "loading")
+    const kindOff = !isKindEnabledFor(playlistId, "series")
+    mergeIndicator?.setStatus(playlistId, hasRows || kindOff ? "cached" : "loading")
   }
 
   const { rows, errors, byPlaylist, newestFetchedAt, anyStale, sources, isMerged } = await ensureMergedRows("series", {
@@ -1200,6 +1214,12 @@ if (listStatus && /no playlist selected/i.test(listStatus.textContent || "")) {
 document.addEventListener("xt:active-changed", () => {
   if (personFilter.isActive()) personFilter.clear()
   personSuggest.clear()
+  gridRestore.reset()
+  loadSeries()
+})
+
+document.addEventListener(KINDS_CHANGED_EVENT, (event) => {
+  if (event.detail?.kind !== "series") return
   gridRestore.reset()
   loadSeries()
 })

@@ -9,6 +9,7 @@ let pillEl: HTMLDivElement | null = null
 let dotEl: HTMLSpanElement | null = null
 let textEl: HTMLSpanElement | null = null
 const doneKinds = new Set<string>()
+let expectedKinds: string[] = [...KIND_ORDER]
 let hideTimer: ReturnType<typeof setTimeout> | null = null
 let mounted = false
 
@@ -42,7 +43,7 @@ function ensurePill(): HTMLDivElement {
 
 function updateText(): void {
   if (!textEl) return
-  textEl.textContent = `${t("catalog.warming")}… ${doneKinds.size}/${KIND_ORDER.length}`
+  textEl.textContent = `${t("catalog.warming")}… ${expectedKinds.filter((kind) => doneKinds.has(kind)).length}/${expectedKinds.length}`
 }
 
 function show(): void {
@@ -61,7 +62,10 @@ function scheduleHide(): void {
   }, HOLD_AFTER_DONE_MS)
 }
 
-function onWarmingStart(): void {
+function onWarmingStart(event: Event): void {
+  const requested = (event as CustomEvent).detail?.kinds
+  const filtered = Array.isArray(requested) ? KIND_ORDER.filter((kind) => requested.includes(kind)) : []
+  expectedKinds = filtered.length ? [...filtered] : [...KIND_ORDER]
   if (hideTimer) {
     clearTimeout(hideTimer)
     hideTimer = null

@@ -16,7 +16,9 @@
   } from "@/scripts/lib/preferences.js"
   import { warmupActive } from "@/scripts/lib/catalog.js"
   import { filterRowsByCategoryPrefs, CATEGORY_PREFS_EVENTS } from "@/scripts/lib/category-visibility.ts"
-  import { readCachedLiveChannels, hasCachedLiveChannels } from "@/scripts/lib/live-catalog.ts"
+  import { readCachedLiveChannels } from "@/scripts/lib/live-catalog.ts"
+  import { isKindReady } from "@/scripts/lib/kind-ready.ts"
+  import { isKindOffEverywhere } from "@/scripts/lib/entry-kinds.ts"
   import {
     loadProgrammes,
     getProgrammesSync,
@@ -71,7 +73,9 @@
   /** @type {"all"|"live"|"vod"|"series"|"epg"|"actors"} */
   let kindFilter = $state("all")
   /** @type {Array<"all"|"live"|"vod"|"series"|"actors"|"epg">} */
-  const kindOptions = ["all", "live", "vod", "series", "actors", "epg"]
+  const allKindOptions = ["all", "live", "vod", "series", "actors", "epg"]
+  let offKinds = $state([])
+  const kindOptions = $derived(allKindOptions.filter((option) => !offKinds.includes(option)))
   /** @type {"cards"|"list"} */
   let viewMode = $state(getSearchView())
   const cardsMode = $derived(viewMode === "cards")
@@ -186,6 +190,8 @@
     }
     activePlaylistId = active._id
     refreshRecentSearches()
+    offKinds = ["live", "vod", "series"].filter((kind) => isKindOffEverywhere(mergedEntries.length ? mergedEntries : [active], kind))
+    if (offKinds.includes(kindFilter)) kindFilter = "all"
     const playlistIds = mergedEntries.length ? mergedEntries.map((entry) => entry._id) : [active._id]
 
     const visibleIn = (rows, kind, playlistId) =>
@@ -322,9 +328,9 @@
     }
     const allCached = playlistIds.every(
       (playlistId) =>
-        hasCachedLiveChannels(playlistId) &&
-        !!getCached(playlistId, "vod") &&
-        !!getCached(playlistId, "series"),
+        isKindReady(playlistId, "live") &&
+        isKindReady(playlistId, "vod") &&
+        isKindReady(playlistId, "series"),
     )
 
     if (allCached) {

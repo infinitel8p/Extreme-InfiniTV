@@ -26,6 +26,8 @@ const documentTitle = `${pageTitle} | Extreme InfiniTV`
 const path = Astro.url.pathname.replace(/\/$/, "") || "/tv"
 const activeNavHref = tvNavActiveHref(path)
 
+const navKindByHref = { "/tv/live": "live", "/tv/movies": "vod", "/tv/series": "series" }
+
 const navItems = [
   { href: "/tv",           key: "nav.home",      label: "Home",      Icon: IconHome },
   { href: "/tv/live",      key: "nav.livetv",    label: "Live TV",   Icon: IconDeviceTv },
@@ -45,6 +47,24 @@ const navItems = [
     <title>{documentTitle}</title>
     <meta name="x-app-version" content={pkg.version} />
     <ClientRouter />
+    <script is:inline>
+      (function () {
+        try {
+          var playlistState = JSON.parse(localStorage.getItem("xt_playlists") || "null")
+          if (!playlistState || !playlistState.entries) return
+          var mergedSet = playlistState.entries.filter(function (entry) {
+            return entry._id === playlistState.selectedId || entry.mergedVisible
+          })
+          if (!mergedSet.length) return
+          ;["live", "vod", "series"].forEach(function (kind) {
+            var offEverywhere = mergedSet.every(function (entry) {
+              return entry.type === "xtream" && entry.disabledKinds && entry.disabledKinds.indexOf(kind) !== -1
+            })
+            if (offEverywhere) document.documentElement.setAttribute("data-kind-off-" + kind, "1")
+          })
+        } catch (e) {}
+      })()
+    </script>
     <script is:inline define:vars={{ classicRouteTable: CLASSIC_ROUTE_TABLE }}>
       (function () {
         document.documentElement.dataset.tvUi = "1"
@@ -292,6 +312,7 @@ const navItems = [
               return (
                 <a
                   href={href}
+                  data-nav-kind={navKindByHref[href]}
                   data-tv-nav-item
                   data-tv-nav-active={active ? "true" : "false"}
                   aria-current={active ? "page" : undefined}

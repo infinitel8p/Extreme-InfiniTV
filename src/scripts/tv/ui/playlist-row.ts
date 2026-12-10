@@ -1,5 +1,6 @@
 // Flat D-pad playlist row for the TV dialogs: select button plus a "more" button opening an action sheet.
 
+import { isKindEnabled } from "@/scripts/lib/entry-kinds.ts"
 import { navigate } from "astro:transitions/client"
 import { t } from "@/scripts/lib/i18n"
 import { selectEntry, removeEntry, getActiveEntry, entryToCreds, setEntryMergedVisible } from "@/scripts/lib/creds.js"
@@ -21,6 +22,7 @@ import {
 } from "@/scripts/lib/playlist-health.ts"
 import { downloadRawPlaylist, exportEntryM3U, resolveSampleStreamUrl } from "@/scripts/lib/playlist-rows.js"
 import { supportsRawPlaylist } from "@/scripts/lib/raw-playlist.ts"
+import { updateChannelList } from "@/scripts/lib/catalog-refresh.ts"
 import type { ActionSheetHandle, ActionSheetItem, ActionSheetFact } from "@/scripts/tv/ui/action-sheet.ts"
 
 export interface TvPlaylistRowOptions {
@@ -100,21 +102,27 @@ function buildHealthFacts(entry: any, isActive: boolean): ActionSheetFact[] {
     const tone = days != null && days < 0 ? "bad" : days != null && days <= 7 ? "warn" : days != null ? "good" : "neutral"
     facts.push({ label: t("settings.health.expiry"), value: expiryLabel(health.account), tone })
   }
-  if (health.catalog.live.fetchedAt) {
+  if (!isKindEnabled(entry, "live")) {
+    facts.push({ label: t("settings.health.live"), value: t("kinds.off"), tone: "neutral" })
+  } else if (health.catalog.live.fetchedAt) {
     facts.push({
       label: t("settings.health.live"),
       value: `${fmtCount(health.catalog.live.itemCount)} · ${fmtAgo(health.catalog.live.fetchedAt)}`,
       tone: "neutral",
     })
   }
-  if (health.catalog.vod.fetchedAt) {
+  if (!isKindEnabled(entry, "vod")) {
+    facts.push({ label: t("settings.health.vod"), value: t("kinds.off"), tone: "neutral" })
+  } else if (health.catalog.vod.fetchedAt) {
     facts.push({
       label: t("settings.health.vod"),
       value: `${fmtCount(health.catalog.vod.itemCount)} · ${fmtAgo(health.catalog.vod.fetchedAt)}`,
       tone: "neutral",
     })
   }
-  if (health.catalog.series.fetchedAt) {
+  if (!isKindEnabled(entry, "series")) {
+    facts.push({ label: t("settings.health.series"), value: t("kinds.off"), tone: "neutral" })
+  } else if (health.catalog.series.fetchedAt) {
     facts.push({
       label: t("settings.health.series"),
       value: `${fmtCount(health.catalog.series.itemCount)} · ${fmtAgo(health.catalog.series.fetchedAt)}`,
@@ -257,6 +265,23 @@ function buildActions(opts: TvPlaylistRowOptions): ActionSheetItem[] {
     actions.push({
       label: t("diagnostic.runFull"),
       onSelect: () => void runDiagnosticForEntry(entry),
+    })
+  }
+
+  if (isRemote || entry.type === "custom") {
+    actions.push({
+      label: t("livetv.update.action"),
+      onSelect: () => void updateChannelList({ playlistId: entry._id }),
+    })
+  }
+
+  if (entry.type === "xtream") {
+    actions.push({
+      label: t("kinds.content"),
+      onSelect: () =>
+        void import("@/scripts/tv/ui/kinds-dialog.ts").then(({ openKindsDialog }) =>
+          openKindsDialog(entry._id, () => onAfterChange(entry._id, "refresh"))
+        ),
     })
   }
 

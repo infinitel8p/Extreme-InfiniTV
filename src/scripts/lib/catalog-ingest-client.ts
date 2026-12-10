@@ -3,6 +3,7 @@
 // catalog-filter-client, this worker keeps no resident catalog copy between calls.
 
 import { log } from "@/scripts/lib/log.js"
+import { yieldToMainThread } from "@/scripts/lib/yield-main.ts"
 import {
   mapXtreamLiveRows,
   mapXtreamVodRows,
@@ -10,6 +11,7 @@ import {
   unwrapRows,
 } from "@/scripts/lib/catalog-mappers.js"
 import type { CatalogIngestKind, CatalogIngestRequest, CatalogIngestResponse } from "./catalog-ingest-worker"
+import { buildM3UPlaylist, type M3USourceHints, type M3UChannelLabels } from "@/scripts/lib/m3u-channels.ts"
 
 const IDLE_RELEASE_MS = 60_000
 // A wedged worker on a big catalog shouldn't be cut off before a slow device could
@@ -57,7 +59,15 @@ let worker: Worker | null = null
 let workerBroken = false
 let requestSeq = 0
 let idleReleaseTimer: ReturnType<typeof setTimeout> | null = null
-const pendingByRequestId = new Map<number, { resolve: (rows: unknown[]) => void; reject: (error: Error) => void }>()
+interface WorkerResult {
+  rows: unknown[]
+  epgUrls: string[]
+}
+
+const pendingByRequestId = new Map<
+  number,
+  { chunks: unknown[][]; resolve: (result: WorkerResult) => void; reject: (error: Error) => void }
+>()
 
 function settleAllPending(error: Error): void {
   for (const pending of pendingByRequestId.values()) pending.reject(error)
@@ -80,10 +90,21 @@ function retireWorker(): void {
   dropWorker()
 }
 
-/** Frees the worker; a later request just builds a fresh one. */
+let releaseDeferred = false
+
+/** Frees the worker once idle; a later request just builds a fresh one. */
 export function releaseCatalogIngestWorker(): void {
   if (!worker) return
+  if (pendingByRequestId.size > 0) {
+    releaseDeferred = true
+    return
+  }
+  releaseDeferred = false
   dropWorker()
+}
+
+function releaseIfDeferredAndIdle(): void {
+  if (releaseDeferred && pendingByRequestId.size === 0) releaseCatalogIngestWorker()
 }
 
 function noteWorkerActivity(): void {
@@ -105,11 +126,19 @@ function getWorker(): Worker | null {
   try {
     const nextWorker = new Worker(new URL("./catalog-ingest-worker.ts", import.meta.url), { type: "module" })
     nextWorker.addEventListener("message", (event: MessageEvent<CatalogIngestResponse>) => {
-      const pending = pendingByRequestId.get(event.data.requestId)
-      pendingByRequestId.delete(event.data.requestId)
+      const { requestId, rows, error, partial, epgUrls } = event.data
+      const pending = pendingByRequestId.get(requestId)
       if (!pending) return
-      if (event.data.error) pending.reject(new Error(event.data.error))
-      else pending.resolve(event.data.rows || [])
+      if (partial && !error) {
+        pending.chunks.push(rows || [])
+        return
+      }
+      pendingByRequestId.delete(requestId)
+      if (error) pending.reject(new Error(error))
+      else {
+        const allRows = pending.chunks.length ? pending.chunks.flat().concat(rows || []) : rows || []
+        pending.resolve({ rows: allRows, epgUrls: epgUrls || [] })
+      }
     })
     nextWorker.addEventListener("error", (event) => {
       log.warn("[xt:catalog-ingest] worker error:", event?.message || event)
@@ -129,10 +158,6 @@ function getWorker(): Worker | null {
 // (or a broken worker) never runs two large JSON.parse + map passes concurrently;
 // a setTimeout yield between kinds gives input handling a chance to breathe.
 let fallbackChain: Promise<void> = Promise.resolve()
-
-function yieldToMainThread(): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, 0))
-}
 
 function runFallback(
   kind: CatalogIngestKind,
@@ -165,19 +190,54 @@ export async function ingestXtreamBytes(
   const activeWorker = getWorker()
   if (!activeWorker) return runFallback(kind, streamsBuf, categoryEntries, fallbackCategory)
 
-  noteWorkerActivity()
-  const requestId = ++requestSeq
   const request: CatalogIngestRequest = {
     type: "ingest",
-    requestId,
+    requestId: ++requestSeq,
     kind,
     streams: streamsBuf,
     categories: categoryEntries,
     fallbackCategory,
   }
+  return (await submitToWorker(activeWorker, request, streamsBuf.byteLength, [streamsBuf])).rows
+}
 
-  return new Promise<unknown[]>((resolve, reject) => {
-    const timeoutMs = catalogIngestTimeoutMs(streamsBuf.byteLength)
+let m3uFallbackChain: Promise<void> = Promise.resolve()
+
+/**
+ * Parses an M3U body into channel rows off the main thread; without Worker support the
+ * same pure builder runs inline after a yield. Mirrors m3u-channels.ts exactly.
+ */
+export async function ingestM3UText(
+  text: string,
+  hints: M3USourceHints,
+  labels: M3UChannelLabels
+): Promise<{ rows: unknown[]; epgUrls: string[] }> {
+  const activeWorker = getWorker()
+  if (!activeWorker) {
+    const run = m3uFallbackChain.then(async () => {
+      await yieldToMainThread()
+      return buildM3UPlaylist(text, hints, labels)
+    })
+    m3uFallbackChain = run.then(
+      () => undefined,
+      () => undefined
+    )
+    return run
+  }
+  const request: CatalogIngestRequest = { type: "m3u", requestId: ++requestSeq, text, hints, labels }
+  return submitToWorker(activeWorker, request, text.length * 2)
+}
+
+function submitToWorker(
+  activeWorker: Worker,
+  request: CatalogIngestRequest,
+  byteLength: number,
+  transfer: Transferable[] = []
+): Promise<WorkerResult> {
+  noteWorkerActivity()
+  const { requestId } = request
+  return new Promise<WorkerResult>((resolve, reject) => {
+    const timeoutMs = catalogIngestTimeoutMs(byteLength)
     const timer = setTimeout(() => {
       const error = new Error(`catalog ingest worker did not reply within ${timeoutMs}ms`)
       pendingByRequestId.delete(requestId)
@@ -189,15 +249,18 @@ export async function ingestXtreamBytes(
       reject(error)
     }, timeoutMs)
     pendingByRequestId.set(requestId, {
-      resolve: (rows) => {
+      chunks: [],
+      resolve: (result) => {
         clearTimeout(timer)
-        resolve(rows)
+        resolve(result)
+        releaseIfDeferredAndIdle()
       },
       reject: (error) => {
         clearTimeout(timer)
         reject(error)
+        releaseIfDeferredAndIdle()
       },
     })
-    activeWorker.postMessage(request, [streamsBuf])
+    activeWorker.postMessage(request, transfer)
   })
 }

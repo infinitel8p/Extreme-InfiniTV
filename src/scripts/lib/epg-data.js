@@ -8,6 +8,7 @@ import {
   entryToCreds,
   getPlaylistDnsOverride,
 } from "@/scripts/lib/creds.js"
+import { isKindEnabled } from "@/scripts/lib/entry-kinds.ts"
 import { loadCustomDoc } from "@/scripts/lib/custom-playlist.ts"
 import { providerFetch } from "@/scripts/lib/provider-fetch.js"
 import {
@@ -1411,6 +1412,7 @@ function inflightKey(playlistId, epgMode) {
  */
 export async function loadProgrammes(playlistId, creds, opts = {}) {
   if (!playlistId || !creds?.host) return null
+  if (!isKindEnabled((await getEntries()).find((entry) => entry._id === playlistId), "live")) return null
   const window = opts.window || null
   const epgMode = opts.epgMode === "now-next" ? "now-next" : "full"
   const loadStartedAt = performance.now()

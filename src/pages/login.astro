@@ -312,6 +312,54 @@ import { IconArrowLeft, IconChevronDown, IconPlus } from "@tabler/icons-svelte";
 						</label>
 					</div>
 				</details>
+
+				<fieldset id="xtream-content" class="flex flex-col gap-2 rounded-xl border border-line bg-surface px-4 py-3">
+					<legend
+						data-i18n="kinds.content"
+						class="px-1 text-eyebrow font-medium uppercase text-fg-3">
+						Content
+					</legend>
+					<p data-i18n="kinds.hint" class="text-xs text-fg-3 leading-relaxed">
+						Only the selected types are downloaded. Turn one off to save memory and data.
+					</p>
+					<label
+						class="flex items-center gap-2.5 rounded-lg border border-line bg-surface-2 px-3 min-h-12 text-sm text-fg
+							cursor-pointer hover:bg-surface-3 focus-within:border-accent transition-colors
+							has-[:checked]:border-accent has-[:checked]:bg-accent-soft/40">
+						<input
+							type="checkbox"
+							data-content-kind="live"
+							checked
+							class="size-4 accent-accent shrink-0"
+						/>
+						<span data-i18n="nav.livetv">Live TV</span>
+					</label>
+					<label
+						class="flex items-center gap-2.5 rounded-lg border border-line bg-surface-2 px-3 min-h-12 text-sm text-fg
+							cursor-pointer hover:bg-surface-3 focus-within:border-accent transition-colors
+							has-[:checked]:border-accent has-[:checked]:bg-accent-soft/40">
+						<input
+							type="checkbox"
+							data-content-kind="vod"
+							checked
+							class="size-4 accent-accent shrink-0"
+						/>
+						<span data-i18n="nav.movies">Movies</span>
+					</label>
+					<label
+						class="flex items-center gap-2.5 rounded-lg border border-line bg-surface-2 px-3 min-h-12 text-sm text-fg
+							cursor-pointer hover:bg-surface-3 focus-within:border-accent transition-colors
+							has-[:checked]:border-accent has-[:checked]:bg-accent-soft/40">
+						<input
+							type="checkbox"
+							data-content-kind="series"
+							checked
+							class="size-4 accent-accent shrink-0"
+						/>
+						<span data-i18n="nav.series">Series</span>
+					</label>
+					<p id="xtream-content-note" role="status" class="min-h-4 text-xs text-warn"></p>
+				</fieldset>
 			</div>
 
 			<!-- Advanced: custom DNS server (Xtream + M3U; hidden for local files,
@@ -679,6 +727,21 @@ import { IconArrowLeft, IconChevronDown, IconPlus } from "@tabler/icons-svelte";
 	const dnsStatusEl = $("dnsStatus");
 	const xtreamAdvancedDetails = $("xtream-advanced");
 	const liveContainerEl = /** @type {HTMLSelectElement} */ ($("liveContainer"));
+	const contentGroupEl = $("xtream-content");
+	const contentNoteEl = $("xtream-content-note");
+	const contentKindEls = /** @type {HTMLInputElement[]} */ ([
+		...document.querySelectorAll("[data-content-kind]"),
+	]);
+	for (const kindEl of contentKindEls) {
+		kindEl.addEventListener("change", () => {
+			if (contentKindEls.some((other) => other.checked)) {
+				if (contentNoteEl) contentNoteEl.textContent = "";
+				return;
+			}
+			kindEl.checked = true;
+			if (contentNoteEl) contentNoteEl.textContent = t("kinds.lastOne");
+		});
+	}
 	let liveContainerTouched = false;
 	liveContainerEl?.addEventListener("change", () => {
 		liveContainerTouched = true;
@@ -1834,6 +1897,9 @@ import { IconArrowLeft, IconChevronDown, IconPlus } from "@tabler/icons-svelte";
 				if (editing) {
 					await updateEntry(editing._id, patch);
 				} else {
+					patch.disabledKinds = contentKindEls
+						.filter((kindEl) => !kindEl.checked)
+						.map((kindEl) => kindEl.dataset.contentKind);
 					const saved = await addEntry(patch);
 					savedId = saved._id;
 				}
@@ -1966,6 +2032,7 @@ import { IconArrowLeft, IconChevronDown, IconPlus } from "@tabler/icons-svelte";
 		if (dnsInputEl) dnsInputEl.value = editing.dns || "";
 		if (editing.dns) dnsDetails?.setAttribute("open", "");
 		if (editing.type === "xtream") {
+			contentGroupEl?.classList.add("hidden");
 			serverEl.value = editing.serverUrl || "";
 			userEl.value = editing.username || "";
 			passEl.value = editing.password || "";

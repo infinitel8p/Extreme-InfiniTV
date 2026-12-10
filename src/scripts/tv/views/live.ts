@@ -1,4 +1,5 @@
 // Live TV: groups | channels | programme guide, three spatial-nav columns.
+import { isKindOffEverywhere } from "@/scripts/lib/entry-kinds.ts"
 import type { TvView, TvViewContext } from "@/scripts/tv/router"
 import { t, LOCALE_EVENT } from "@/scripts/lib/i18n"
 import { registerFocusSection, keepFocusedInView, remPx } from "@/scripts/tv/focus"
@@ -59,7 +60,11 @@ import {
 import type { XtreamCreds, ShortEpgNowNext } from "@/scripts/lib/short-epg.ts"
 import { openProgrammeDialog } from "@/scripts/lib/programme-dialog.js"
 import { debounce } from "@/scripts/lib/debounce"
-import { ICON_SEARCH } from "@/scripts/lib/icons.js"
+import { log } from "@/scripts/lib/log"
+import { ICON_SEARCH, ICON_REFRESH } from "@/scripts/lib/icons.js"
+import { CACHE_REVALIDATED_EVENT } from "@/scripts/lib/cache.js"
+import { CATALOG_REFRESH_EVENT, getCatalogRefreshState, refreshRunningLabel, updateChannelList, hasRefreshTargets } from "@/scripts/lib/catalog-refresh.ts"
+import { yieldToMainThread } from "@/scripts/lib/yield-main.ts"
 import { playLive, playCatchup } from "@/scripts/tv/playback"
 import { attachLongPress, type LongPressHandle } from "@/scripts/tv/long-press.ts"
 import { createActionSheet, type ActionSheetHandle, type ActionSheetItem } from "@/scripts/tv/ui/action-sheet.ts"
@@ -126,6 +131,7 @@ interface Refs {
   groupsTrack: HTMLElement
   channelsCol: HTMLElement
   search: HTMLInputElement
+  updateButton: HTMLButtonElement
   channelsScroller: HTMLElement
   channelsTrack: HTMLElement
   channelsStatus: HTMLElement
@@ -145,10 +151,16 @@ function buildShellMarkup(): string {
       </nav>
 
       <div data-role="channels-col" class="flex min-h-0 flex-col overflow-hidden">
-        <div class="mb-3 flex min-h-10 shrink-0 items-center gap-2 rounded-2xl bg-surface-2 px-4 tv-focus-inset-within">
-          <span class="shrink-0 text-fg-3" aria-hidden="true">${ICON_SEARCH}</span>
-          <input data-role="search" type="search" autocomplete="off" spellcheck="false"
-                 class="w-full rounded-2xl bg-transparent text-sm outline-none placeholder:text-fg-3" />
+        <div class="mb-3 flex min-h-10 shrink-0 items-center gap-2">
+          <div class="flex min-h-10 min-w-0 flex-1 items-center gap-2 rounded-2xl bg-surface-2 px-4 tv-focus-inset-within">
+            <span class="shrink-0 text-fg-3" aria-hidden="true">${ICON_SEARCH}</span>
+            <input data-role="search" type="search" autocomplete="off" spellcheck="false"
+                   class="w-full rounded-2xl bg-transparent text-sm outline-none placeholder:text-fg-3" />
+          </div>
+          <button data-role="update" type="button"
+                  class="inline-flex size-10 shrink-0 items-center justify-center rounded-2xl bg-surface-2 text-fg-2 outline-none tv-focus-inset hover:text-fg aria-disabled:opacity-60 data-[busy=true]:[&_svg]:motion-safe:animate-spin">
+            <span class="inline-flex text-base" aria-hidden="true">${ICON_REFRESH}</span>
+          </button>
         </div>
         <div data-role="channels-scroller" class="min-h-0 flex-1 overflow-hidden pb-2">
           <div data-role="channels-track" class="relative flex flex-col gap-1"></div>
@@ -174,6 +186,7 @@ function collectRefs(root: HTMLElement): Refs {
     groupsTrack: query("groups-track"),
     channelsCol: query("channels-col"),
     search: query<HTMLInputElement>("search"),
+    updateButton: query<HTMLButtonElement>("update"),
     channelsScroller: query("channels-scroller"),
     channelsTrack: query("channels-track"),
     channelsStatus: query("channels-status"),
@@ -301,13 +314,50 @@ const view: TvView = {
     function renderChannelList(items: LiveChannel[], startIndex = 0): void {
       if (!refs) return
       state.displayed = items
+      listReady = true
       channelRows?.setItems(items, startIndex)
-      refs.channelsStatus.classList.toggle("hidden", items.length > 0)
-      refs.channelsStatus.textContent = items.length
-        ? ""
-        : state.searchQuery
-          ? t("livetv.noChannels")
-          : t("cast.remote.channelsEmpty")
+      paintChannelsStatus()
+    }
+
+    let listReady = false
+    let liveOffEverywhere = false
+    let epgPending = false
+
+    function paintChannelsStatus(): void {
+      if (!refs || !listReady) return
+      const refreshLabel = refreshRunningLabel("live")
+      const message = refreshLabel
+        ? refreshLabel
+        : liveOffEverywhere
+          ? t("kinds.off.live")
+          : state.displayed.length
+          ? ""
+          : state.searchQuery
+            ? t("livetv.noChannels")
+            : t("cast.remote.channelsEmpty")
+      refs.channelsStatus.classList.toggle("hidden", !message)
+      refs.channelsStatus.textContent = message
+    }
+
+    function syncUpdateButton(): void {
+      if (!refs) return
+      const refreshState = getCatalogRefreshState()
+      const liveBusy = refreshState.running && refreshState.kind === "live"
+      refs.updateButton.setAttribute("aria-disabled", String(refreshState.running))
+      refs.updateButton.setAttribute("aria-busy", String(liveBusy))
+      refs.updateButton.dataset.busy = String(liveBusy)
+      paintChannelsStatus()
+    }
+
+    function onCatalogRefreshChanged(event: Event): void {
+      syncUpdateButton()
+      const { running, outcome } = (event as CustomEvent).detail
+      if (!running && outcome?.kind === "live" && outcome.total > outcome.failed.length) void refreshLiveInPlace()
+    }
+
+    function onUpdateClick(): void {
+      if (getCatalogRefreshState().running) return
+      void updateChannelList()
     }
 
     function renderGroups(): void {
@@ -554,14 +604,25 @@ const view: TvView = {
     }
 
     // Keeps D-pad focus on the given channel (or index 0) after an edit repaints the groups + channels.
-    async function refreshCustomChannelsAndFocus(focusChannelId: string | null): Promise<void> {
+    async function refreshCustomChannelsAndFocus(
+      focusChannelId: string | null,
+      options: { inPlace?: boolean; focusIn?: "channels" | "groups" | "elsewhere"; priorFocus?: HTMLElement | null } = {}
+    ): Promise<void> {
       const channels = await loadChannels()
+      if (state.destroyed || !refs) return
+      await yieldToMainThread()
       if (state.destroyed || !refs) return
       state.channels = channels
       state.channelById = new Map(channels.map((channel) => [channelKeyOf(channel), channel]))
+      await yieldToMainThread()
       state.groups = await buildGroups()
       if (state.destroyed || !refs) return
       renderGroups()
+
+      if (options.inPlace) {
+        await repaintInPlace(focusChannelId, options.focusIn ?? "elsewhere", options.priorFocus ?? null)
+        return
+      }
 
       const targetGroupKey =
         (focusChannelId &&
@@ -571,6 +632,87 @@ const view: TvView = {
       if (targetGroupKey) selectGroup(targetGroupKey)
       if (focusChannelId) focusChannelRow(focusChannelId)
       else channelRows?.focusIndex(0)
+    }
+
+    async function repaintInPlace(
+      anchorKey: string | null,
+      focusIn: "channels" | "groups" | "elsewhere",
+      priorFocus: HTMLElement | null
+    ): Promise<void> {
+      const previousIndex = channelRows?.currentFocusedIndex() ?? 0
+      const groupKey = state.groups.some((group) => group.key === state.activeGroupKey)
+        ? state.activeGroupKey
+        : (state.groups[0]?.key ?? "")
+      state.activeGroupKey = groupKey
+      setActiveGroupButton(groupKey)
+      const nextItems = state.searchQuery
+        ? await searchChannels(state.searchQuery)
+        : (state.groups.find((group) => group.key === groupKey)?.channels ?? [])
+      if (state.destroyed || !refs || !nextItems) return
+      if (!nextItems.length) {
+        renderChannelList([])
+        if (focusIn === "channels") refs.updateButton.focus({ preventScroll: true })
+        return
+      }
+      const anchorIndex = anchorKey
+        ? nextItems.findIndex((candidate) => channelKeyOf(candidate as LiveChannel) === anchorKey)
+        : -1
+      const startIndex = anchorIndex >= 0 ? anchorIndex : focusIn === "channels" ? Math.min(previousIndex, nextItems.length - 1) : 0
+      renderChannelList(nextItems as LiveChannel[], startIndex)
+      if (focusIn === "channels") {
+        if (!(anchorKey && channelRows?.focusKey(anchorKey))) channelRows?.focusIndex(startIndex)
+        return
+      }
+      // Focusing the anchor scrolls the list to it.
+      if (anchorIndex >= 0 && anchorKey) channelRows?.focusKey(anchorKey)
+      if (focusIn === "groups") groupRows?.focusKey(groupKey)
+      else if (priorFocus?.isConnected) priorFocus.focus({ preventScroll: true })
+    }
+
+    function focusedChannelKey(): string | null {
+      const active = document.activeElement
+      if (!refs || !(active instanceof HTMLElement) || !refs.channelsTrack.contains(active)) return null
+      return active.closest<HTMLElement>("[data-channel-key]")?.dataset.channelKey ?? null
+    }
+
+    let inPlaceRefreshRunning = false
+    let inPlaceRefreshQueued = false
+
+    async function refreshLiveInPlace(): Promise<void> {
+      if (state.destroyed || !refs || !root.contains(refs.channelsTrack)) return
+      if (inPlaceRefreshRunning) {
+        inPlaceRefreshQueued = true
+        return
+      }
+      inPlaceRefreshRunning = true
+      try {
+        const active = document.activeElement instanceof HTMLElement ? document.activeElement : null
+        const focusedKey = focusedChannelKey()
+        const focusIn = focusedKey ? "channels" : active && refs.groupsTrack.contains(active) ? "groups" : "elsewhere"
+        const anchorKey = focusedKey ?? (state.guideChannel ? channelKeyOf(state.guideChannel) : null)
+        await refreshCustomChannelsAndFocus(anchorKey, { inPlace: true, focusIn, priorFocus: active })
+        if (epgPending && state.channels.length) {
+          epgPending = false
+          startEpgLoading()
+        }
+      } catch (error) {
+        log.warn("[xt:tv-live] in-place refresh failed:", error)
+      } finally {
+        inPlaceRefreshRunning = false
+        if (inPlaceRefreshQueued) {
+          inPlaceRefreshQueued = false
+          void refreshLiveInPlace()
+        }
+      }
+    }
+
+    function onCatalogRevalidated(event: Event): void {
+      const detail = (event as CustomEvent).detail
+      if (!detail || !state.mergedPlaylistIds.includes(detail.entryId)) return
+      if (detail.kind !== "live" && detail.kind !== "m3u") return
+      const refreshState = getCatalogRefreshState()
+      if (refreshState.running && refreshState.kind === "live") return
+      void refreshLiveInPlace()
     }
 
     async function moveCustomChannel(channel: LiveChannel, direction: "up" | "down"): Promise<void> {
@@ -662,6 +804,14 @@ const view: TvView = {
       actionSheet.open(channel.name, items)
     }
 
+    // Null when a newer search superseded this one.
+    async function searchChannels(query: string): Promise<LiveChannel[] | null> {
+      const searchableChannels = state.channels.filter((channel) => !channel.isHeader)
+      const indexes = await searchCatalog(`live:${state.mergedPlaylistIds.join("+")}`, searchableChannels, query, SEARCH_RESULT_CAP)
+      if (indexes === null || state.searchQuery !== query) return null
+      return Array.from(indexes, (index) => searchableChannels[index])
+    }
+
     const runSearch = debounce((query: string) => {
       state.searchQuery = query
       if (!query) {
@@ -669,11 +819,8 @@ const view: TvView = {
         renderChannelList(group?.channels ?? [])
         return
       }
-      // Headers never match a text filter.
-      const searchableChannels = state.channels.filter((channel) => !channel.isHeader)
-      void searchCatalog(`live:${state.mergedPlaylistIds.join("+")}`, searchableChannels, query, SEARCH_RESULT_CAP).then((indexes) => {
-        if (indexes === null || state.searchQuery !== query) return
-        renderChannelList(Array.from(indexes, (index) => searchableChannels[index]))
+      void searchChannels(query).then((results) => {
+        if (results) renderChannelList(results)
       })
     }, SEARCH_DEBOUNCE_MS)
 
@@ -720,6 +867,8 @@ const view: TvView = {
       refs.groupsHeading.textContent = t("settings.categories.title")
       refs.search.placeholder = t("cast.remote.channelsSearch")
       refs.search.setAttribute("aria-label", t("cast.remote.channelsSearch"))
+      refs.updateButton.setAttribute("aria-label", t("livetv.update.action"))
+      refs.updateButton.title = t("livetv.update.action")
       if (!state.channels.length) return
       void buildGroups().then((groups) => {
         if (state.destroyed || !refs) return
@@ -866,6 +1015,10 @@ const view: TvView = {
       refs.groupsHeading.textContent = t("settings.categories.title")
       refs.search.placeholder = t("cast.remote.channelsSearch")
       refs.search.setAttribute("aria-label", t("cast.remote.channelsSearch"))
+      refs.updateButton.setAttribute("aria-label", t("livetv.update.action"))
+      refs.updateButton.title = t("livetv.update.action")
+      refs.updateButton.addEventListener("click", onUpdateClick)
+      syncUpdateButton()
 
       unsubs.push(
         registerFocusSection("tv-live-groups", refs.groupsCol, {
@@ -957,6 +1110,8 @@ const view: TvView = {
       document.addEventListener(TV_EPG_SOURCE_CHANGED_EVENT, onEpgSourceChanged)
       document.addEventListener(LOCALE_EVENT, applyLocale)
       document.addEventListener(FAVORITES_CHANGED_EVENT, onFavoritesChangedEvent)
+      document.addEventListener(CACHE_REVALIDATED_EVENT, onCatalogRevalidated)
+      document.addEventListener(CATALOG_REFRESH_EVENT, onCatalogRefreshChanged)
       tickTimer = setInterval(tick, TICK_INTERVAL_MS)
     }
 
@@ -1012,6 +1167,7 @@ const view: TvView = {
       state.playlistId = activeEntry._id
       state.mergedPlaylistIds = mergedEntries.length ? mergedEntries.map((entry: any) => entry._id) : [activeEntry._id]
       state.isMerged = state.mergedPlaylistIds.length >= 2
+      liveOffEverywhere = isKindOffEverywhere(mergedEntries.length ? mergedEntries : [activeEntry], "live")
       for (const entry of mergedEntries) titleById.set(entry._id, entry.title || "")
       try {
         state.playingChannelId = sessionStorage.getItem(lastChannelStorageKey(state.playlistId))
@@ -1033,7 +1189,12 @@ const view: TvView = {
       state.channelById = new Map(channels.map((channel) => [channelKeyOf(channel), channel]))
 
       if (!channels.length) {
-        renderCentered(t("cast.remote.channelsEmpty"))
+        releaseCachedImages(refs!.channelsTrack)
+        refs!.channelsTrack.replaceChildren()
+        renderChannelList([])
+        refs!.updateButton.dataset.tvAutofocus = ""
+        epgPending = true
+        void syncUpdateAvailability()
         return
       }
 
@@ -1064,13 +1225,23 @@ const view: TvView = {
         state.groups[0]?.key ||
         ""
       selectGroup(initialGroupKey)
+      void syncUpdateAvailability()
 
       if (requestedKey) focusChannelRow(requestedKey)
       else channelRows?.focusIndex(0)
 
+      startEpgLoading()
+    }
+
+    function startEpgLoading(): void {
       epgGuardTimer = setTimeout(() => markEpgResolved(), EPG_GUARD_TIMEOUT_MS)
       void ensureEpgInBackground()
       startEpgRefreshTimer()
+    }
+
+    async function syncUpdateAvailability(): Promise<void> {
+      const available = await hasRefreshTargets("live")
+      if (!state.destroyed && refs) refs.updateButton.hidden = !available
     }
 
     void boot()
@@ -1093,6 +1264,8 @@ const view: TvView = {
       document.removeEventListener(TV_EPG_SOURCE_CHANGED_EVENT, onEpgSourceChanged)
       document.removeEventListener(LOCALE_EVENT, applyLocale)
       document.removeEventListener(FAVORITES_CHANGED_EVENT, onFavoritesChangedEvent)
+      document.removeEventListener(CACHE_REVALIDATED_EVENT, onCatalogRevalidated)
+      document.removeEventListener(CATALOG_REFRESH_EVENT, onCatalogRefreshChanged)
       for (const unsub of unsubs) unsub()
       actionSheet.destroy()
       releaseCachedImages(root)

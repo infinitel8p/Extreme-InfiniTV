@@ -6,6 +6,8 @@ import { addEntry, getEntries, isTauri, resolveServerScheme, resolveM3UScheme, u
 import { parsePlaylistLinks, type ParsedXtreamCandidate } from "@/scripts/lib/playlist-link"
 import { parseDnsServer } from "@/scripts/lib/dns-config.ts"
 import { toastSuccess, toastWarn } from "@/scripts/lib/toast"
+import { CONTENT_KINDS, type ContentKind } from "@/scripts/lib/entry-kinds.ts"
+import { buildKindSwitchRow, type KindSwitchRow } from "@/scripts/tv/ui/kinds-dialog.ts"
 import { classifyError, describeClassifiedError } from "@/scripts/lib/provider-error.js"
 import { ICON_CHEVRON_DOWN, ICON_X } from "@/scripts/lib/icons"
 import {
@@ -47,6 +49,8 @@ interface Refs {
   usernameInput: HTMLInputElement
   passwordInput: HTMLInputElement
   togglePasswordBtn: HTMLButtonElement
+  contentBlock: HTMLElement
+  contentSwitches: HTMLElement
   m3uFields: HTMLElement
   m3uUrlInput: HTMLInputElement
   localFields: HTMLElement
@@ -198,6 +202,10 @@ function buildMarkup(): string {
                 </button>
               </div>
             </label>
+            <div data-role="content-block" class="flex flex-col gap-2">
+              <span data-i18n="kinds.content" class="${TV_LABEL_CLASS}">Content</span>
+              <div data-role="content-switches" class="flex flex-col gap-2"></div>
+            </div>
           </div>
 
           <div data-role="m3u-fields" class="hidden flex-col gap-4">
@@ -321,6 +329,8 @@ function collectRefs(root: HTMLElement): Refs {
     usernameInput: query("username"),
     passwordInput: query("password"),
     togglePasswordBtn: query("toggle-password"),
+    contentBlock: query("content-block"),
+    contentSwitches: query("content-switches"),
     m3uFields: query("m3u-fields"),
     m3uUrlInput: query("m3u-url"),
     localFields: query("local-fields"),
@@ -377,6 +387,22 @@ const view: TvView = {
     let epgPanelOpen = false
     let epgPanelToggleToken = 0
     let epgDisableChecked = false
+    const kindsOn: Record<ContentKind, boolean> = { live: true, vod: true, series: true }
+    const kindRows = new Map<ContentKind, KindSwitchRow>()
+    for (const kind of CONTENT_KINDS) {
+      const row = buildKindSwitchRow(kind, true, () => {
+        const next = !kindsOn[kind]
+        if (!next && CONTENT_KINDS.filter((candidate) => kindsOn[candidate]).length <= 1) {
+          toastWarn(t("kinds.lastOne"))
+          return
+        }
+        kindsOn[kind] = next
+        row.setChecked(next)
+      })
+      kindRows.set(kind, row)
+      refs.contentSwitches.appendChild(row.el)
+    }
+    const disabledKindsFromForm = (): ContentKind[] => CONTENT_KINDS.filter((kind) => !kindsOn[kind])
     let pickedLocal: PickedPlaylist | null = null
 
     function paintMethodButtons(): void {
@@ -628,6 +654,7 @@ const view: TvView = {
       )) {
         el.disabled = next
       }
+      for (const row of kindRows.values()) row.el.disabled = next
       if (refs.methodLocal) refs.methodLocal.disabled = next
       refs.cancelBtn.disabled = next || !cancelAllowed
     }
@@ -797,6 +824,7 @@ const view: TvView = {
         epgUrl: epgForm.epgUrl,
         additionalEpgUrls: epgForm.additionalEpgUrls,
         disableProviderEpg: epgForm.disableProviderEpg,
+        disabledKinds: disabledKindsFromForm(),
       })
       if (destroyed) return
       if (result.status === "expired" || result.status === "inactive") {
@@ -941,6 +969,7 @@ const view: TvView = {
           epgUrl: epgForm.epgUrl,
           additionalEpgUrls: epgForm.additionalEpgUrls,
           disableProviderEpg: epgForm.disableProviderEpg,
+          disabledKinds: disabledKindsFromForm(),
         })
         if (destroyed) return
         toastWarn(t("tv.login.toast.saved", { title: entry.title }), {
@@ -1120,6 +1149,7 @@ const view: TvView = {
         titleOnlyEdit = false
         setMethod("xtream")
         refs.dnsLabel.classList.remove("hidden")
+        refs.contentBlock.classList.add("hidden")
         refs.serverUrlInput.value = entry.serverUrl || ""
         refs.usernameInput.value = entry.username || ""
         refs.passwordInput.value = entry.password || ""
