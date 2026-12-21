@@ -13,6 +13,8 @@ export interface VodPlaybackToasts {
   showSourceUnavailableToast(): void
   /** The container opened fine (remux worked); this device just has no HEVC decoder (e.g. Linux WebKitGTK). */
   showHevcUnsupportedToast(): void
+  /** Decoding worked until a damaged section the built-in player couldn't get past even after skipping ahead. */
+  showDamagedMediaToast(): void
   /** The container opened fine; this platform has no decoder for the audio codec (e.g. DTS on WebKitGTK/WebView2). */
   showAudioUnsupportedToast(codec: string): void
   /** mpv reported OFFLINE_PLACEHOLDER: the provider served its offline placeholder and the stream ended within seconds. */
@@ -55,6 +57,13 @@ export function createVodPlaybackToasts(refreshExternalButton: () => void): VodP
     refreshExternalButton()
   }
 
+  function showDamagedMediaToast() {
+    toastError(t("detail.error.damagedMedia"), {
+      description: t("detail.error.containerUnsupportedHint"),
+    })
+    refreshExternalButton()
+  }
+
   function showAudioUnsupportedToast(codec: string) {
     toastError(t("detail.error.audioUnsupported", { codec: describeAudioCodec(codec) }), {
       description: t("detail.error.containerUnsupportedHint"),
@@ -89,6 +98,7 @@ export function createVodPlaybackToasts(refreshExternalButton: () => void): VodP
     showFormatUnsupportedToast,
     showSourceUnavailableToast,
     showHevcUnsupportedToast,
+    showDamagedMediaToast,
     showAudioUnsupportedToast,
     showOfflinePlaceholderToast,
     showNetworkErrorToast,

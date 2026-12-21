@@ -717,6 +717,38 @@ describe("createVodAudioSwitcher async state machine", () => {
 
     switcher.dispose()
   })
+
+  it("recoverDecodeError skips past a damaged section mid-play, but not a decode failure at start", async () => {
+    const handle = createFakeHandle()
+    const { trackDefault } = makeTracks()
+    startVodAudioRemuxMock
+      .mockResolvedValueOnce({ sessionId: "session-0", playbackUrl: "http://127.0.0.1/live/session-0" })
+      .mockResolvedValueOnce({ sessionId: "session-1", playbackUrl: "http://127.0.0.1/live/session-1" })
+    const switcher = createVodAudioSwitcher({
+      handle: handle as any,
+      originalSrc: "http://127.0.0.1/tee-token/stream.mkv",
+      originalMime: "video/x-matroska",
+      sourceUrl: "https://host.example/movie.mkv",
+      remuxInputUrl: "http://127.0.0.1/tee-token/stream.mkv",
+      getKnownDurationSeconds: () => 3000,
+      tracks: [trackDefault],
+      mountRemuxImmediately: true,
+      initialStartSeconds: 20,
+    })
+    await flushMicrotasks()
+
+    // still at the start position: a genuine decode failure, not ours to recover
+    handle.currentTime(20)
+    expect(switcher.recoverDecodeError("Media failed to decode")).toBe(false)
+
+    handle.currentTime(57)
+    expect(switcher.recoverDecodeError("Media failed to decode")).toBe(true)
+    await flushMicrotasks()
+    expect(stopVodAudioRemuxMock).toHaveBeenCalledWith("session-0")
+    expect(startVodAudioRemuxMock.mock.calls[1][0].startSeconds).toBe(67)
+
+    switcher.dispose()
+  })
 })
 
 describe("createVodAudioSwitcher.setTracks", () => {

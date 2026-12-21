@@ -36,6 +36,8 @@ export interface RemuxFailureHandlerOptions {
   resolvedContainer: "mkv" | "mp4" | null
   playSrc: string
   toasts: VodPlaybackToasts
+  /** True once frames actually played; a decode error after that is a damaged section, not a missing decoder. */
+  hasPlaybackStarted?(): boolean
 }
 
 /** One path for post-mount decode failures and mid-play remux deaths: same classification and teardown. */
@@ -60,8 +62,12 @@ export function createRemuxFailureHandler(options: RemuxFailureHandlerOptions) {
           nameHint: hasHevcNameHint(options.nameHintSource),
           deviceHevc: deviceSupportsHevc(),
         })
+    // A device with an HEVC decoder that already played frames hit damaged data, not an unsupported codec.
+    const damagedMidPlay = failure?.kind === "hevc" && deviceSupportsHevc() && !!options.hasPlaybackStarted?.()
     const toastPath = upstreamFailure
       ? "upstream-http"
+      : damagedMidPlay
+        ? "damaged"
       : failure?.kind === "hevc"
         ? "hevc"
         // Without a known codec we can't name it in the toast, so fall back to the container message.
@@ -78,6 +84,7 @@ export function createRemuxFailureHandler(options: RemuxFailureHandlerOptions) {
     // No automatic retry follows this failure - close the session now, not on the next play.
     options.endGiveUpSession()
     if (toastPath === "upstream-http") options.toasts.showSourceUnavailableToast()
+    else if (toastPath === "damaged") options.toasts.showDamagedMediaToast()
     else if (toastPath === "hevc") options.toasts.showHevcUnsupportedToast()
     else if (toastPath === "audio") options.toasts.showAudioUnsupportedToast(failure?.codec ?? "")
     else options.toasts.showContainerUnsupportedToast(options.resolvedContainer || detectVodContainer(options.playSrc) || "mkv")
