@@ -872,6 +872,7 @@
   "detail.error.containerUnsupportedHintNoPlayer": "Set a default external player in Settings under Playback to play AVI files.",
   "detail.error.sourceUnavailable": "The provider isn't serving this file right now (it may be temporarily unavailable).",
   "detail.error.hevcUnsupported": "This device can't decode HEVC (H.265) video.",
+  "detail.error.damagedMedia": "This video has a damaged section the built-in player can't get past.",
   "detail.error.audioUnsupported": "The built-in player can't decode {codec} audio on this platform.",
   "detail.director": "Director",
   "detail.cast": "Cast",

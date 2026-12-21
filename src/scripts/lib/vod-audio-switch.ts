@@ -52,6 +52,8 @@ export interface VodAudioSwitcher {
   setTracks(tracks: VodAudioTrackOption[]): void
   /** Mandatory-remux only: restart after a stall; no-ops when already restarting, exhausted, or sessionless. */
   recoverRemuxStall(): void
+  /** Mid-play decode error (e.g. corrupt frames in the file): restarts the remux past the bad spot. False when playback never progressed or retries are spent. */
+  recoverDecodeError(detail: string): boolean
   /** True while a mid-play restart is in flight. */
   isRecovering(): boolean
   dispose(): void
@@ -199,6 +201,8 @@ export function nextGoodDurationSeconds(
 /** Mandatory-remux mid-play recovery: bounded restarts per playback session, forgiven after a healthy run. */
 const MAX_MIDPLAY_RESTART_ATTEMPTS = 2
 const MIDPLAY_RESTART_RESET_MS = 60000
+// Seconds jumped past a corrupt spot per decode-error retry (scaled by attempt); copy-remux seeks land on the previous keyframe.
+const DECODE_ERROR_SKIP_SECONDS = 10
 
 /** A remux-only mount (no discovered tracks) still needs a track to remux against. */
 const SYNTHETIC_DEFAULT_TRACK: VodAudioTrackOption = {
@@ -347,7 +351,7 @@ export function createVodAudioSwitcher(options: VodAudioSwitcherOptions): VodAud
   }
 
   /** Shared by the vodaudio-error listener and the stall watchdog's recovery hook. */
-  function attemptMidPlayRestart(deadSessionId: string | null, detail: string): void {
+  function attemptMidPlayRestart(deadSessionId: string | null, detail: string, skipSeconds = 0): void {
     if (disposed || midPlayRestartInFlight) return
     if (midPlayRestartAttempts >= MAX_MIDPLAY_RESTART_ATTEMPTS) {
       finalizeMidPlayUnrecoverable(deadSessionId, detail)
@@ -361,7 +365,7 @@ export function createVodAudioSwitcher(options: VodAudioSwitcherOptions): VodAud
       `[xt:vod-audio-switch] remux session died mid-play, restarting session (attempt ${attemptNumber}/${MAX_MIDPLAY_RESTART_ATTEMPTS})`,
       detail,
     )
-    const capturedTimeSeconds = currentPlayheadSeconds()
+    const capturedTimeSeconds = currentPlayheadSeconds() + skipSeconds
     const restartTrackId = activeTrackId
     bumpGeneration()
     activeSessionId = null
@@ -483,6 +487,16 @@ export function createVodAudioSwitcher(options: VodAudioSwitcherOptions): VodAud
     attemptMidPlayRestart(activeSessionId, "stall watchdog detected no playback progress")
   }
 
+  function recoverDecodeError(detail: string): boolean {
+    if (!options.mountRemuxImmediately || disposed || remuxUnrecoverableReported) return false
+    if (midPlayRestartInFlight) return true
+    // No progress since this session's start means the stream can't decode at all, not a damaged section.
+    if (currentPlayheadSeconds() <= lastStartedSeconds + 1) return false
+    if (midPlayRestartAttempts >= MAX_MIDPLAY_RESTART_ATTEMPTS) return false
+    attemptMidPlayRestart(activeSessionId, detail, DECODE_ERROR_SKIP_SECONDS * (midPlayRestartAttempts + 1))
+    return true
+  }
+
   function isRecovering(): boolean {
     return midPlayRestartInFlight || switchesInFlight > 0
   }
@@ -533,5 +547,5 @@ export function createVodAudioSwitcher(options: VodAudioSwitcherOptions): VodAud
     void switchToRemux(defaultTrackId, Math.max(0, options.initialStartSeconds ?? 0))
   }
 
-  return { source: sourceHandle, setTracks, recoverRemuxStall, isRecovering, dispose: disposeAll }
+  return { source: sourceHandle, setTracks, recoverRemuxStall, recoverDecodeError, isRecovering, dispose: disposeAll }
 }
