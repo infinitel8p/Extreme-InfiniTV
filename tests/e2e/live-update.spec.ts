@@ -178,7 +178,7 @@ test("classic: a failed update keeps the saved list and says so", async ({ page 
   await expect(classicRows(page)).toHaveCount(5)
   await settleWarmup(harness, page)
 
-  await page.context().route(new RegExp(`^https://${HOST.replace(/\./g, "\\.")}/player_api\\.php\\?.*get_live_streams`), (route) =>
+  await page.context().route(/^https:\/\/a\.fixtures\.invalid\/player_api\.php\?.*get_live_streams/, (route) =>
     route.fulfill({ status: 403, contentType: "text/plain", body: "denied" })
   )
   await page.locator("#channel-update-btn").click()
