@@ -13,6 +13,7 @@
   const HOLD_AFTER_DONE_MS = 420
 
   let stripActive = $state(false)
+  let activeKinds = $state([...KIND_ORDER])
   /** @type {{ live: "pending"|"done"|"error", vod: "pending"|"done"|"error", series: "pending"|"done"|"error" }} */
   let kinds = $state({ live: "pending", vod: "pending", series: "pending" })
   /** @type {{ live: number, vod: number, series: number }} */
@@ -32,8 +33,12 @@
   let _stripTimer = null
   let _doneSeen = false
 
-  function start() {
+  function start(ev) {
     _doneSeen = false
+    const requested = Array.isArray(ev?.detail?.kinds)
+      ? KIND_ORDER.filter((kind) => ev.detail.kinds.includes(kind))
+      : []
+    activeKinds = requested.length ? requested : [...KIND_ORDER]
     kinds = { live: "pending", vod: "pending", series: "pending" }
     counts = { live: 0, vod: 0, series: 0 }
     displayed = { live: 0, vod: 0, series: 0 }
@@ -103,7 +108,7 @@
       _stripTimer = null
       return
     }
-    const hasError = KIND_ORDER.some((kind) => kinds[kind] === "error")
+    const hasError = activeKinds.some((kind) => kinds[kind] === "error")
     if (hasError) {
       stripActive = true
       return
@@ -121,12 +126,17 @@
     totalBytes[kind] = 0
     try {
       const { retryWarmupKind } = await import("@/scripts/lib/catalog.js")
-      await retryWarmupKind(undefined, kind)
+      const result = await retryWarmupKind(undefined, kind)
+      kinds[kind] = result?.ok ? "done" : "error"
+      if (result?.ok && Number.isFinite(result.count)) {
+        counts[kind] = result.count
+        tweenCount(kind, result.count)
+      }
     } catch {
       kinds[kind] = "error"
-      kinds = kinds
     }
-    if (KIND_ORDER.every((kind2) => kinds[kind2] !== "error" && kinds[kind2] !== "pending")) {
+    kinds = kinds
+    if (activeKinds.every((kind2) => kinds[kind2] !== "error" && kinds[kind2] !== "pending")) {
       setTimeout(() => { stripActive = false }, HOLD_AFTER_DONE_MS)
     }
   }
@@ -154,10 +164,10 @@
   })
 
   let doneCount = $derived(
-    KIND_ORDER.reduce((count, kind) => (kinds[kind] !== "pending" ? count + 1 : count), 0)
+    activeKinds.reduce((count, kind) => (kinds[kind] !== "pending" ? count + 1 : count), 0)
   )
-  let allDone = $derived(doneCount === KIND_ORDER.length)
-  let hasError = $derived(KIND_ORDER.some((kind) => kinds[kind] === "error"))
+  let allDone = $derived(doneCount === activeKinds.length)
+  let hasError = $derived(activeKinds.some((kind) => kinds[kind] === "error"))
 
   /** Aggregated 0..1 progress across all three kinds. Done kinds contribute
    *  a full 1/3; in-flight kinds with a known Content-Length contribute a
@@ -165,12 +175,12 @@
    *  stay at 0 until they land - the bar then jumps a clean third. */
   let aggregateProgress = $derived.by(() => {
     let acc = 0
-    for (const kind of KIND_ORDER) {
+    for (const kind of activeKinds) {
       if (kinds[kind] === "done" || kinds[kind] === "error") {
-        acc += 1 / KIND_ORDER.length
+        acc += 1 / activeKinds.length
       } else if (totalBytes[kind] > 0 && bytes[kind] > 0) {
         const part = Math.min(1, bytes[kind] / totalBytes[kind])
-        acc += part / KIND_ORDER.length
+        acc += part / activeKinds.length
       }
     }
     return Math.max(0, Math.min(1, acc))
@@ -211,7 +221,7 @@
     </span>
 
     <span class="hidden sm:flex items-center gap-3 ml-1">
-      {#each KIND_ORDER as kind}
+      {#each activeKinds as kind}
         <span class="warming-kind" data-state={kinds[kind]}>
           <span class="warming-kind__donut" data-state={kinds[kind]} aria-hidden="true">
             <svg viewBox="0 0 24 24" class="warming-kind__check" aria-hidden="true">
@@ -234,7 +244,7 @@
       {/each}
     </span>
 
-    <span class="sm:hidden text-fg-3 tabular-nums ml-0.5">{doneCount}/{KIND_ORDER.length}</span>
+    <span class="sm:hidden text-fg-3 tabular-nums ml-0.5">{doneCount}/{activeKinds.length}</span>
 
     {#if hasError && allDone}
       <button

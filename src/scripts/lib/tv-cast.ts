@@ -6,6 +6,9 @@ import { t } from "@/scripts/lib/i18n.js"
 import { log, redactUrl } from "@/scripts/lib/log.js"
 import { buildMovieStreamUrl, buildSeriesStreamUrl } from "@/scripts/lib/stream-urls.ts"
 import { getActivePlaylistIdSync, getConnectionLimitWarning } from "@/scripts/lib/account-info.js"
+import { getPlaylistDnsOverride } from "@/scripts/lib/creds.js"
+import { detailHrefFor } from "@/scripts/lib/detail-href.ts"
+import { scheduleLiveRecent, settleLiveRecent } from "@/scripts/lib/live-recent.ts"
 import {
   isCastableSrc,
   buildVodCastDescriptor,
@@ -246,6 +249,7 @@ export function updateCastSession(patch: Partial<CastSession>): void {
 
 export function clearCastSession(): void {
   castGeneration += 1
+  settleLiveRecent()
   writeSessionStorage(SESSION_STORAGE_KEY, null)
   removeLocalStorage(SESSION_BACKUP_STORAGE_KEY)
   dispatchDocumentEvent(CAST_SESSION_EVENT)
@@ -693,6 +697,16 @@ export async function castPlay(
   touchTvDevice(storedDevice.id)
   lastPlayRequest = { deviceId: storedDevice.id, descriptor, context }
   void pushAmbientManifest(storedDevice)
+  const liveContext = context?.liveContext
+  const channelId = liveContext?.channelIds[liveContext.index]
+  if (descriptor.isLive && liveContext && channelId != null) {
+    scheduleLiveRecent({
+      playlistId: liveContext.playlistId,
+      id: channelId,
+      name: descriptor.title,
+      logo: descriptor.logo,
+    })
+  }
 }
 
 /** Replays the last successful castPlay for this device, for the pill's error-state Retry button. */
@@ -1322,9 +1336,10 @@ export function castXtreamVodToTv(params: CastXtreamVodParams): () => void {
   return () => {
     void (async () => {
       const playlistId = params.playlistId || (await activePlaylistId())
+      const dns = playlistId ? (await getPlaylistDnsOverride(playlistId))?.raw ?? null : null
       await playOnTv({
         contentTitle: params.title || null,
-        contentHref: params.contentHref ?? `/movies/detail?id=${params.vodId}`,
+        contentHref: params.contentHref ?? detailHrefFor("vod", params.vodId, { playlistId }),
         vodContext: playlistId ? { playlistId, vodId: String(params.vodId) } : undefined,
         buildDescriptor: () => {
           const src = buildMovieStreamUrl(params.creds, params.vodId, params.containerExt || null)
@@ -1335,6 +1350,7 @@ export function castXtreamVodToTv(params: CastXtreamVodParams): () => void {
             logo: params.logo || undefined,
             resumeSeconds: params.resumeSeconds,
             durationSeconds: params.durationSeconds,
+            dns,
           })
         },
       })
@@ -1363,28 +1379,32 @@ export interface CastXtreamEpisodeParams {
 /** Builds a "play on TV" click handler for a series episode (episode context menu + detail-page button). */
 export function castXtreamEpisodeToTv(params: CastXtreamEpisodeParams): () => void {
   return () => {
-    void playOnTv({
-      contentTitle: params.title || null,
-      contentHref: params.contentHref ?? null,
-      stopLocal: params.stopLocal,
-      seriesContext: {
-        playlistId: params.playlistId,
-        seriesId: String(params.seriesId),
-        season: params.season,
-        episodeNum: params.episodeNum,
-      },
-      buildDescriptor: () => {
-        const src = params.src || buildSeriesStreamUrl(params.creds, params.episodeId, params.containerExt)
-        if (!isCastableSrc(src)) return null
-        return buildVodCastDescriptor({
-          src,
-          title: params.title || "",
-          logo: params.logo || undefined,
-          resumeSeconds: params.resumeSeconds,
-          durationSeconds: params.durationSeconds,
-        })
-      },
-    })
+    void (async () => {
+      const dns = (await getPlaylistDnsOverride(params.playlistId))?.raw ?? null
+      await playOnTv({
+        contentTitle: params.title || null,
+        contentHref: params.contentHref ?? null,
+        stopLocal: params.stopLocal,
+        seriesContext: {
+          playlistId: params.playlistId,
+          seriesId: String(params.seriesId),
+          season: params.season,
+          episodeNum: params.episodeNum,
+        },
+        buildDescriptor: () => {
+          const src = params.src || buildSeriesStreamUrl(params.creds, params.episodeId, params.containerExt)
+          if (!isCastableSrc(src)) return null
+          return buildVodCastDescriptor({
+            src,
+            title: params.title || "",
+            logo: params.logo || undefined,
+            resumeSeconds: params.resumeSeconds,
+            durationSeconds: params.durationSeconds,
+            dns,
+          })
+        },
+      })
+    })()
   }
 }
 
@@ -1405,27 +1425,32 @@ export interface CastLiveChannelParams {
 /** Builds a "play on TV" click handler for a live channel (Live TV channel list + player more-menu). */
 export function castLiveChannelToTv(params: CastLiveChannelParams): () => void {
   return () => {
-    const channelId = params.liveContext?.channelIds[params.liveContext.index]
-    void playOnTv({
-      contentTitle: params.contentTitle,
-      contentHref: params.contentHref ?? (channelId ? `/livetv?channel=${channelId}` : "/livetv"),
-      stopLocal: params.stopLocal,
-      restoreLocal: params.restoreLocal,
-      liveContext: params.liveContext,
-      holdsProviderConnection: true,
-      buildDescriptor: () => {
-        const src = params.buildSrc()
-        if (!src) return null
-        if (!isCastableSrc(src, { live: true })) return castUncastableScheme(src)
-        return buildLiveCastDescriptor({
-          src,
-          title: params.title,
-          logo: params.logo || undefined,
-          drm: params.drm,
-          headers: params.headers,
-          preferNativeHls: params.preferNativeHls,
-        })
-      },
-    })
+    void (async () => {
+      const channelId = params.liveContext?.channelIds[params.liveContext.index]
+      const playlistId = params.liveContext?.playlistId || (await activePlaylistId())
+      const dns = playlistId ? (await getPlaylistDnsOverride(playlistId))?.raw ?? null : null
+      await playOnTv({
+        contentTitle: params.contentTitle,
+        contentHref: params.contentHref ?? (channelId ? `/livetv?channel=${channelId}` : "/livetv"),
+        stopLocal: params.stopLocal,
+        restoreLocal: params.restoreLocal,
+        liveContext: params.liveContext,
+        holdsProviderConnection: true,
+        buildDescriptor: () => {
+          const src = params.buildSrc()
+          if (!src) return null
+          if (!isCastableSrc(src, { live: true })) return castUncastableScheme(src)
+          return buildLiveCastDescriptor({
+            src,
+            title: params.title,
+            logo: params.logo || undefined,
+            drm: params.drm,
+            headers: params.headers,
+            preferNativeHls: params.preferNativeHls,
+            dns,
+          })
+        },
+      })
+    })()
   }
 }

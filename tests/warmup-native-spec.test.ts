@@ -194,6 +194,57 @@ describe("buildWarmupSpec passthrough", () => {
     expect(spec.playlistId).toBe("pl-force-check")
     expect(spec.force).toBe(true)
   })
+
+  it("passes dns through when provided, and defaults it to null otherwise", () => {
+    const withDns = buildWarmupSpec({
+      playlistId: "pl-dns",
+      force: false,
+      timeoutSeconds: 10,
+      userAgent: "ua",
+      kinds: ["live"],
+      source: { type: "xtream", candidates: xtreamCandidates, startIndex: 0 },
+      dns: "1.1.1.1",
+    })
+    expect(withDns.dns).toBe("1.1.1.1")
+
+    const withoutDns = buildWarmupSpec({
+      playlistId: "pl-dns",
+      force: false,
+      timeoutSeconds: 10,
+      userAgent: "ua",
+      kinds: ["live"],
+      source: { type: "xtream", candidates: xtreamCandidates, startIndex: 0 },
+    })
+    expect(withoutDns.dns).toBeNull()
+  })
+})
+
+describe("decideNativeKinds with disabled kinds", () => {
+  it("never plans or reports a disabled kind", () => {
+    const result = decideNativeKinds({ ...baseDecideInput, disabledKinds: ["vod", "series"] })
+    expect(result.nativeKinds).toEqual(["live"])
+    expect(result.cachedKinds).toEqual([])
+  })
+
+  it("does not force-download a disabled kind on a forced refresh", () => {
+    const result = decideNativeKinds({ ...baseDecideInput, force: true, disabledKinds: ["live"] })
+    expect(result.nativeKinds).toEqual(["vod", "series"])
+  })
+
+  it("does not adopt a disabled kind from a running job", () => {
+    const result = decideNativeKinds({
+      ...baseDecideInput,
+      liveCached: true,
+      vodCached: true,
+      seriesCached: true,
+      disabledKinds: ["vod"],
+      runningStatusKinds: [
+        { kind: "vod", state: "downloading" },
+        { kind: "series", state: "downloading" },
+      ],
+    })
+    expect(result.nativeKinds).toEqual(["series"])
+  })
 })
 
 describe("decideNativeKinds", () => {

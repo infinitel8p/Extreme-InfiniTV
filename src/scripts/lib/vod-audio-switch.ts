@@ -163,6 +163,38 @@ export async function discoverVodAudioTracks(
 }
 
 const SEEK_SUPPRESSION_FALLBACK_MS = 1500
+const FOLLOW_UP_SEEK_THRESHOLD_SECONDS = 1
+
+/** The clamp seek after the old stream ends lands inside the buffer, so it never becomes a target. */
+export function nextPendingSeekTarget(targetSeconds: number, outsideBuffered: boolean): number | null {
+  return outsideBuffered ? targetSeconds : null
+}
+
+export function followUpSeekTarget(startedAtSeconds: number, pending: number | null): number | null {
+  if (pending === null) return null
+  return Math.abs(pending - startedAtSeconds) > FOLLOW_UP_SEEK_THRESHOLD_SECONDS ? pending : null
+}
+
+export function shouldRunStallRecovery(switchInFlight: boolean, hasSession: boolean): boolean {
+  return hasSession && !switchInFlight
+}
+
+export function nextGoodDurationSeconds(
+  previousGood: number | undefined,
+  knownSeconds: number | undefined,
+  capturedSeconds: number | undefined,
+  startSeconds: number,
+): number | undefined {
+  if (Number.isFinite(knownSeconds) && (knownSeconds as number) > 0) return knownSeconds
+  if (
+    Number.isFinite(capturedSeconds) &&
+    (capturedSeconds as number) > (previousGood ?? 0) &&
+    (capturedSeconds as number) >= startSeconds
+  ) {
+    return capturedSeconds
+  }
+  return previousGood
+}
 
 /** Mandatory-remux mid-play recovery: bounded restarts per playback session, forgiven after a healthy run. */
 const MAX_MIDPLAY_RESTART_ATTEMPTS = 2
@@ -194,7 +226,14 @@ export function createVodAudioSwitcher(options: VodAudioSwitcherOptions): VodAud
   const listeners = new Set<() => void>()
   let midPlayRestartAttempts = 0
   let midPlayRestartInFlight = false
+  let switchesInFlight = 0
+  let pendingSeekTarget: number | null = null
+  let lastStartedSeconds = 0
+  let lastGoodDurationSeconds: number | undefined
   let midPlayHealthyResetTimer: ReturnType<typeof setTimeout> | null = null
+  let userPaused = false
+  let autoplayUndoGeneration: number | null = null
+  let deferredRestart: { deadSessionId: string | null; detail: string } | null = null
 
   function bumpGeneration(): number {
     generation += 1
@@ -232,11 +271,55 @@ export function createVodAudioSwitcher(options: VodAudioSwitcherOptions): VodAud
         if (Date.now() <= suppressExpiryMs) return
       }
       const targetSeconds = mediaEl.currentTime
-      if (!isSeekOutsideBufferedRanges(targetSeconds, timeRangesToArray(mediaEl.buffered))) return
+      const outsideBuffered = isSeekOutsideBufferedRanges(targetSeconds, timeRangesToArray(mediaEl.buffered))
+      if (switchesInFlight > 0) {
+        if (mediaEl.buffered.length > 0) pendingSeekTarget = nextPendingSeekTarget(targetSeconds, outsideBuffered)
+        return
+      }
+      if (!outsideBuffered) return
       void switchToRemux(activeTrackId, targetSeconds)
     }
     seekingEl = mediaEl
     mediaEl.addEventListener("seeking", seekingHandler)
+  }
+
+  function onHandlePlay(): void {
+    if (disposed) return
+    if (autoplayUndoGeneration === generation) {
+      autoplayUndoGeneration = null
+      options.handle.pause?.()
+      return
+    }
+    userPaused = false
+    if (deferredRestart) {
+      const { deadSessionId, detail } = deferredRestart
+      deferredRestart = null
+      attemptMidPlayRestart(deadSessionId, detail)
+    }
+  }
+
+  function onHandlePause(): void {
+    if (disposed) return
+    if (options.handle.getMediaElement?.()?.ended) return
+    userPaused = true
+  }
+
+  function onHandleEnded(): void {
+    userPaused = false
+  }
+
+  function onHandleError(): void {
+    autoplayUndoGeneration = null
+  }
+
+  options.handle.on("play", onHandlePlay)
+  options.handle.on("pause", onHandlePause)
+  options.handle.on("ended", onHandleEnded)
+  options.handle.on("error", onHandleError)
+
+  function resumeOrHoldPaused(): void {
+    if (userPaused) autoplayUndoGeneration = generation
+    else playQuietly()
   }
 
   function playQuietly(): void {
@@ -268,7 +351,7 @@ export function createVodAudioSwitcher(options: VodAudioSwitcherOptions): VodAud
         try { options.handle.currentTime?.(capturedTimeSeconds) } catch {}
       })
     }
-    playQuietly()
+    resumeOrHoldPaused()
     if (sessionToStop) void stopVodAudioRemux(sessionToStop)
   }
 
@@ -299,6 +382,7 @@ export function createVodAudioSwitcher(options: VodAudioSwitcherOptions): VodAud
       detail,
     )
     bumpGeneration()
+    deferredRestart = null
     activeSessionId = null
     detachSeekInterceptor()
     if (deadSessionId) void stopVodAudioRemux(deadSessionId)
@@ -308,6 +392,14 @@ export function createVodAudioSwitcher(options: VodAudioSwitcherOptions): VodAud
   /** Shared by the vodaudio-error listener and the stall watchdog's recovery hook. */
   function attemptMidPlayRestart(deadSessionId: string | null, detail: string): void {
     if (disposed || midPlayRestartInFlight) return
+    if (userPaused) {
+      bumpGeneration()
+      activeSessionId = null
+      detachSeekInterceptor()
+      if (deadSessionId) void stopVodAudioRemux(deadSessionId)
+      deferredRestart = { deadSessionId: null, detail }
+      return
+    }
     if (midPlayRestartAttempts >= MAX_MIDPLAY_RESTART_ATTEMPTS) {
       finalizeMidPlayUnrecoverable(deadSessionId, detail)
       return
@@ -331,9 +423,30 @@ export function createVodAudioSwitcher(options: VodAudioSwitcherOptions): VodAud
     })
   }
 
-  async function switchToRemux(trackId: string | null, startSeconds: number): Promise<void> {
+  async function switchToRemux(trackId: string | null, startSeconds: number, isFollowUp = false): Promise<void> {
     const track = trackId ? tracksById.get(trackId) : null
     if (!track) return
+    switchesInFlight += 1
+    lastStartedSeconds = startSeconds
+    try {
+      await runSwitchToRemux(track, startSeconds)
+    } finally {
+      switchesInFlight -= 1
+      if (switchesInFlight === 0) {
+        const followUp = isFollowUp ? null : followUpSeekTarget(lastStartedSeconds, pendingSeekTarget)
+        pendingSeekTarget = null
+        if (followUp !== null && !disposed && activeSessionId) void switchToRemux(activeTrackId, followUp, true)
+      }
+    }
+  }
+
+  async function runSwitchToRemux(track: VodAudioTrackOption, startSeconds: number): Promise<void> {
+    lastGoodDurationSeconds = nextGoodDurationSeconds(
+      lastGoodDurationSeconds,
+      options.getKnownDurationSeconds(),
+      options.handle.duration?.(),
+      startSeconds,
+    )
     const myGeneration = bumpGeneration()
     const previousTrackId = activeTrackId
     activeTrackId = track.id
@@ -373,13 +486,13 @@ export function createVodAudioSwitcher(options: VodAudioSwitcherOptions): VodAud
       src: session.playbackUrl,
       type: "video/mp2t",
       isLive: false,
-      durationSeconds: options.getKnownDurationSeconds(),
-      timelineOffsetSeconds: startSeconds,
+      durationSeconds: lastGoodDurationSeconds,
+      timelineOffsetSeconds: session.startSeconds ?? startSeconds,
       subtitles: options.originalSubtitles ?? null,
       audio: sourceHandle,
     })
     attachSeekInterceptor()
-    playQuietly()
+    resumeOrHoldPaused()
   }
 
   const unsubscribeError = onVodAudioError((payload) => {
@@ -404,6 +517,11 @@ export function createVodAudioSwitcher(options: VodAudioSwitcherOptions): VodAud
     if (disposed) return
     disposed = true
     bumpGeneration()
+    deferredRestart = null
+    options.handle.off?.("play", onHandlePlay)
+    options.handle.off?.("pause", onHandlePause)
+    options.handle.off?.("ended", onHandleEnded)
+    options.handle.off?.("error", onHandleError)
     clearMidPlayHealthyResetTimer()
     detachSeekInterceptor()
     unsubscribeError()
@@ -417,12 +535,12 @@ export function createVodAudioSwitcher(options: VodAudioSwitcherOptions): VodAud
 
   function recoverRemuxStall(): void {
     if (!options.mountRemuxImmediately || disposed || remuxUnrecoverableReported) return
-    if (!activeSessionId) return
+    if (!shouldRunStallRecovery(switchesInFlight > 0, activeSessionId !== null)) return
     attemptMidPlayRestart(activeSessionId, "stall watchdog detected no playback progress")
   }
 
   function isRecovering(): boolean {
-    return midPlayRestartInFlight
+    return midPlayRestartInFlight || switchesInFlight > 0
   }
 
   function setTracks(nextTracks: VodAudioTrackOption[]): void {

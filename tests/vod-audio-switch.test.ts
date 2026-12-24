@@ -21,6 +21,10 @@ import {
   buildVodAudioRemuxRequest,
   resolveVodAudioRemuxInput,
   createVodAudioSwitcher,
+  nextPendingSeekTarget,
+  followUpSeekTarget,
+  shouldRunStallRecovery,
+  nextGoodDurationSeconds,
   type VodAudioTrackOption,
 } from "../src/scripts/lib/vod-audio-switch"
 
@@ -164,11 +168,18 @@ interface FakeHandle {
   src: ReturnType<typeof vi.fn>
   play: ReturnType<typeof vi.fn>
   one: ReturnType<typeof vi.fn>
-  getMediaElement: () => null
+  on: (event: string, fn: () => void) => void
+  off: (event: string, fn: () => void) => void
+  pause: ReturnType<typeof vi.fn>
+  emit: (event: string) => void
+  mediaEl: { ended: boolean }
+  getMediaElement: () => any
 }
 
 function createFakeHandle(): FakeHandle {
   let currentTimeValue = 0
+  const listeners = new Map<string, Set<() => void>>()
+  const mediaEl = { ended: false, addEventListener: () => {}, removeEventListener: () => {} }
   return {
     currentTime: vi.fn((value?: number) => {
       if (value !== undefined) {
@@ -180,7 +191,19 @@ function createFakeHandle(): FakeHandle {
     src: vi.fn(),
     play: vi.fn(),
     one: vi.fn(),
-    getMediaElement: () => null,
+    on: (event, fn) => {
+      if (!listeners.has(event)) listeners.set(event, new Set())
+      listeners.get(event)!.add(fn)
+    },
+    off: (event, fn) => {
+      listeners.get(event)?.delete(fn)
+    },
+    pause: vi.fn(),
+    emit: (event) => {
+      for (const fn of [...(listeners.get(event) ?? [])]) fn()
+    },
+    mediaEl,
+    getMediaElement: () => mediaEl,
   }
 }
 
@@ -583,6 +606,31 @@ describe("createVodAudioSwitcher async state machine", () => {
     switcher.dispose()
   })
 
+  it("mounts the remux at the session's actual start, falling back to the requested start", async () => {
+    for (const [sessionStart, expectedOffset] of [[38.5, 38.5], [undefined, 42]] as const) {
+      const handle = createFakeHandle()
+      handle.currentTime(42)
+      const { trackDefault, trackA } = makeTracks()
+      startVodAudioRemuxMock.mockResolvedValueOnce({
+        sessionId: "session-offset",
+        playbackUrl: "http://127.0.0.1/live/session-offset",
+        startSeconds: sessionStart,
+      })
+      const switcher = createVodAudioSwitcher({
+        handle: handle as any,
+        originalSrc: "https://host.example/movie.mp4",
+        originalMime: "video/mp4",
+        sourceUrl: "https://host.example/movie.mp4",
+        getKnownDurationSeconds: () => 100,
+        tracks: [trackDefault, trackA],
+      })
+      switcher.source.select("a")
+      await flushMicrotasks()
+      expect(handle.src).toHaveBeenCalledWith(expect.objectContaining({ timelineOffsetSeconds: expectedOffset }))
+      switcher.dispose()
+    }
+  })
+
   it("stops a session that resolves after dispose and mutates no further state", async () => {
     const handle = createFakeHandle()
     const { trackDefault, trackA, trackB } = makeTracks()
@@ -780,5 +828,244 @@ describe("createVodAudioSwitcher.setTracks", () => {
     switcher.setTracks([trackDefault, trackA, trackB])
 
     expect(switcher.source.list().map((track) => track.id)).toEqual(["default"])
+  })
+})
+
+describe("in-flight seek coalescing", () => {
+  it("records a target outside the buffer and clears it for an inside-buffer seek", () => {
+    expect(nextPendingSeekTarget(400, true)).toBe(400)
+    expect(nextPendingSeekTarget(37, false)).toBeNull()
+  })
+
+  it("follows up only when the pending target differs by more than a second", () => {
+    expect(followUpSeekTarget(400, null)).toBeNull()
+    expect(followUpSeekTarget(400, 400.5)).toBeNull()
+    expect(followUpSeekTarget(400, 900)).toBe(900)
+  })
+})
+
+describe("shouldRunStallRecovery", () => {
+  it("is suppressed while a switch is in flight or sessionless", () => {
+    expect(shouldRunStallRecovery(true, true)).toBe(false)
+    expect(shouldRunStallRecovery(false, false)).toBe(false)
+    expect(shouldRunStallRecovery(false, true)).toBe(true)
+  })
+})
+
+describe("nextGoodDurationSeconds", () => {
+  it("prefers the known duration", () => {
+    expect(nextGoodDurationSeconds(undefined, 7200, 100, 0)).toBe(7200)
+  })
+
+  it("falls back to a finite captured duration when the known one is missing", () => {
+    expect(nextGoodDurationSeconds(undefined, 0, 5400, 0)).toBe(5400)
+    expect(nextGoodDurationSeconds(undefined, undefined, 5400, 0)).toBe(5400)
+  })
+
+  it("rejects non-finite, collapsed, or smaller-than-previous captures", () => {
+    expect(nextGoodDurationSeconds(undefined, 0, Infinity, 0)).toBeUndefined()
+    expect(nextGoodDurationSeconds(undefined, 0, 37, 900)).toBeUndefined()
+    expect(nextGoodDurationSeconds(5400, 0, 37, 0)).toBe(5400)
+  })
+})
+
+function createSeekableHandle(initialBuffered: Array<[number, number]>) {
+  const listeners = new Set<() => void>()
+  let ranges = initialBuffered
+  const mediaEl = {
+    currentTime: 0,
+    get buffered() {
+      return {
+        length: ranges.length,
+        start: (index: number) => ranges[index][0],
+        end: (index: number) => ranges[index][1],
+      }
+    },
+    addEventListener: (_name: string, listener: () => void) => listeners.add(listener),
+    removeEventListener: (_name: string, listener: () => void) => listeners.delete(listener),
+  }
+  const handle = { ...createFakeHandle(), getMediaElement: () => mediaEl }
+  return {
+    handle,
+    seekTo(seconds: number) {
+      mediaEl.currentTime = seconds
+      for (const listener of [...listeners]) listener()
+    },
+    setBuffered(next: Array<[number, number]>) {
+      ranges = next
+    },
+  }
+}
+
+describe("createVodAudioSwitcher in-flight switch", () => {
+  beforeEach(() => {
+    startVodAudioRemuxMock.mockReset()
+    stopVodAudioRemuxMock.mockReset()
+    onVodAudioErrorMock.mockReset().mockImplementation(() => () => {})
+  })
+
+  async function mountWithSession(fake: ReturnType<typeof createSeekableHandle>) {
+    startVodAudioRemuxMock.mockResolvedValueOnce({ sessionId: "s0", playbackUrl: "http://127.0.0.1/live/s0" })
+    const { trackDefault } = makeTracks()
+    const switcher = createVodAudioSwitcher({
+      handle: fake.handle as any,
+      originalSrc: "http://127.0.0.1/tee/stream.mkv",
+      originalMime: "video/x-matroska",
+      sourceUrl: "https://host.example/movie.mkv",
+      remuxInputUrl: "http://127.0.0.1/tee/stream.mkv",
+      getKnownDurationSeconds: () => 1000,
+      tracks: [trackDefault],
+      mountRemuxImmediately: true,
+    })
+    await flushMicrotasks()
+    fake.seekTo(10)
+    return switcher
+  }
+
+  it("starts one register for a seek, ignores the clamp seek, and gates recovery while in flight", async () => {
+    const fake = createSeekableHandle([[0, 37]])
+    const switcher = await mountWithSession(fake)
+    const pending = deferred<{ sessionId: string; playbackUrl: string }>()
+    startVodAudioRemuxMock.mockReturnValueOnce(pending.promise)
+
+    fake.seekTo(400)
+    fake.seekTo(37)
+    expect(startVodAudioRemuxMock).toHaveBeenCalledTimes(2)
+    expect(switcher.isRecovering()).toBe(true)
+    switcher.recoverRemuxStall()
+    expect(startVodAudioRemuxMock).toHaveBeenCalledTimes(2)
+
+    pending.resolve({ sessionId: "s1", playbackUrl: "http://127.0.0.1/live/s1" })
+    await flushMicrotasks()
+    expect(switcher.isRecovering()).toBe(false)
+    expect(startVodAudioRemuxMock).toHaveBeenCalledTimes(2)
+    switcher.dispose()
+  })
+
+  it("resets the in-flight state after a failed register so later seeks work", async () => {
+    const fake = createSeekableHandle([[0, 37]])
+    const switcher = await mountWithSession(fake)
+    startVodAudioRemuxMock.mockResolvedValueOnce(null)
+    fake.seekTo(400)
+    await flushMicrotasks()
+    expect(switcher.isRecovering()).toBe(false)
+
+    startVodAudioRemuxMock.mockResolvedValueOnce({ sessionId: "s2", playbackUrl: "http://127.0.0.1/live/s2" })
+    fake.seekTo(800)
+    expect(startVodAudioRemuxMock).toHaveBeenCalledTimes(3)
+    await flushMicrotasks()
+    switcher.dispose()
+  })
+
+  it("ignores an empty-buffer clamp seek during a switch instead of following up to 0", async () => {
+    const fake = createSeekableHandle([[0, 37]])
+    const switcher = await mountWithSession(fake)
+    const pending = deferred<{ sessionId: string; playbackUrl: string }>()
+    startVodAudioRemuxMock.mockReturnValueOnce(pending.promise)
+
+    fake.seekTo(400)
+    fake.setBuffered([])
+    fake.seekTo(0)
+    pending.resolve({ sessionId: "s1", playbackUrl: "http://127.0.0.1/live/s1" })
+    await flushMicrotasks()
+    expect(startVodAudioRemuxMock).toHaveBeenCalledTimes(2)
+    switcher.dispose()
+  })
+})
+
+describe("pause intent across remux restarts", () => {
+  beforeEach(() => {
+    startVodAudioRemuxMock.mockReset()
+    stopVodAudioRemuxMock.mockReset()
+    onVodAudioErrorMock.mockReset()
+  })
+
+  async function setup() {
+    const handle = createFakeHandle()
+    const captured: { listener?: (payload: { sessionId: string; detail: string }) => void } = {}
+    onVodAudioErrorMock.mockImplementation((listener) => {
+      captured.listener = listener
+      return () => {}
+    })
+    let sessionCounter = 0
+    startVodAudioRemuxMock.mockImplementation(async () => {
+      const sessionId = `session-${sessionCounter++}`
+      return { sessionId, playbackUrl: `http://127.0.0.1/live/${sessionId}` }
+    })
+    const { trackDefault } = makeTracks()
+    const switcher = createVodAudioSwitcher({
+      handle: handle as any,
+      originalSrc: "http://127.0.0.1/tee/stream.mkv",
+      originalMime: "video/x-matroska",
+      sourceUrl: "https://host.example/movie.mkv",
+      remuxInputUrl: "http://127.0.0.1/tee/stream.mkv",
+      getKnownDurationSeconds: () => 100,
+      tracks: [trackDefault],
+      mountRemuxImmediately: true,
+    })
+    await flushMicrotasks()
+    handle.play.mockClear()
+    return { handle, captured, switcher }
+  }
+
+  it("defers the restart while paused and restarts once the user presses play", async () => {
+    const { handle, captured, switcher } = await setup()
+    handle.emit("pause")
+    const srcCallsBefore = handle.src.mock.calls.length
+    captured.listener?.({ sessionId: "session-0", detail: "idle" })
+    await flushMicrotasks()
+    expect(handle.src.mock.calls.length).toBe(srcCallsBefore)
+    expect(handle.play).not.toHaveBeenCalled()
+
+    handle.emit("play")
+    await flushMicrotasks()
+    expect(handle.src).toHaveBeenLastCalledWith(expect.objectContaining({ src: "http://127.0.0.1/live/session-1" }))
+    expect(handle.play).toHaveBeenCalled()
+    switcher.dispose()
+  })
+
+  it("resumes after a premature ended even though the browser paused first", async () => {
+    const { handle, switcher } = await setup()
+    handle.mediaEl.ended = true
+    handle.emit("pause")
+    handle.emit("ended")
+    switcher.recoverRemuxStall()
+    await flushMicrotasks()
+    expect(handle.src).toHaveBeenLastCalledWith(expect.objectContaining({ src: "http://127.0.0.1/live/session-1" }))
+    expect(handle.play).toHaveBeenCalled()
+    switcher.dispose()
+  })
+
+  it("lets a pause made during the register win over the earlier intent", async () => {
+    const { handle, switcher } = await setup()
+    const pendingSession = deferred<{ sessionId: string; playbackUrl: string }>()
+    startVodAudioRemuxMock.mockReset().mockReturnValueOnce(pendingSession.promise)
+    switcher.recoverRemuxStall()
+    handle.emit("pause")
+    pendingSession.resolve({ sessionId: "session-9", playbackUrl: "http://127.0.0.1/live/session-9" })
+    await flushMicrotasks()
+    expect(handle.src).toHaveBeenLastCalledWith(expect.objectContaining({ src: "http://127.0.0.1/live/session-9" }))
+    expect(handle.play).not.toHaveBeenCalled()
+    handle.emit("play")
+    expect(handle.pause).toHaveBeenCalledTimes(1)
+    handle.emit("play")
+    expect(handle.pause).toHaveBeenCalledTimes(1)
+    switcher.dispose()
+  })
+
+  it("still undoes an engine autoplay that fires after loadedmetadata", async () => {
+    const { handle, switcher } = await setup()
+    const pendingSession = deferred<{ sessionId: string; playbackUrl: string }>()
+    startVodAudioRemuxMock.mockReset().mockReturnValueOnce(pendingSession.promise)
+    switcher.recoverRemuxStall()
+    handle.emit("pause")
+    pendingSession.resolve({ sessionId: "session-9", playbackUrl: "http://127.0.0.1/live/session-9" })
+    await flushMicrotasks()
+    handle.emit("loadedmetadata")
+    handle.emit("play")
+    expect(handle.pause).toHaveBeenCalledTimes(1)
+    handle.emit("play")
+    expect(handle.pause).toHaveBeenCalledTimes(1)
+    switcher.dispose()
   })
 })
