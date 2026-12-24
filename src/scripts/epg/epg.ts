@@ -63,14 +63,18 @@ import { getDensityFactor } from "@/scripts/lib/app-settings.js"
 import { createTimeline } from "@/scripts/lib/epg-timeline.ts"
 import { debounce } from "@/scripts/lib/debounce.js"
 import { searchProgrammes, tokenizeEpgQuery } from "@/scripts/lib/epg-search.ts"
+import {
+  LANDSCAPE_PHONE_QUERY,
+  channelColumnWidth,
+  isCompactChannelColumn,
+  guideRowHeight,
+} from "@/scripts/lib/epg-layout.ts"
 import { ICON_DEVICE_TV } from "@/scripts/lib/icons.js"
 
 const CAT_FAVORITES = "__favorites__"
 const CAT_RECENTS = "__recents__"
 
 const PX_PER_HOUR = 200
-const ROW_HEIGHT = Math.max(44, Math.round(64 * getDensityFactor()))
-const CHANNEL_COL_WIDTH = 240
 const MAX_CHANNELS = 150
 const HOUR_MS = 60 * 60 * 1000
 const HALF_HOUR_MS = 30 * 60 * 1000
@@ -102,6 +106,23 @@ const searchResultsEl = document.getElementById("epg-search-results")
 // ----------------------------
 // State
 // ----------------------------
+let channelColWidth = 240
+let rowHeight = 64
+
+function updateGeometry() {
+  const nextWidth = channelColumnWidth(window.innerWidth)
+  const nextRowHeight = guideRowHeight(
+    getDensityFactor(),
+    window.matchMedia(LANDSCAPE_PHONE_QUERY).matches
+  )
+  const changed = nextWidth !== channelColWidth || nextRowHeight !== rowHeight
+  channelColWidth = nextWidth
+  rowHeight = nextRowHeight
+  gridEl?.style.setProperty("--epg-ch", `${channelColWidth}px`)
+  return changed
+}
+updateGeometry()
+
 /** @type {{host:string,port:string,user:string,pass:string}} */
 let creds = { host: "", port: "", user: "", pass: "" }
 let activePlaylistId = ""
@@ -180,15 +201,13 @@ function showLoadingSkeleton(label = t("epg.loadingSkeleton")) {
 function renderEpgSkeletonInto(target, label) {
   const HOURS = 6
   const HEADER_H = 40
-  const ROW_H = Math.max(44, Math.round(64 * getDensityFactor()))
-  const CHANNEL_W = 240
   const HOUR_W = 200
   // Calculate rows needed to fill the viewport. Falls back to a generous
   // default for hidden/zero-height containers (initial paint, TV).
   const viewportH =
     typeof window !== "undefined" ? window.innerHeight || 720 : 720
   const targetH = Math.max(target.clientHeight || 0, viewportH * 0.85)
-  const ROWS = Math.max(12, Math.ceil(targetH / ROW_H) + 4)
+  const ROWS = Math.max(12, Math.ceil(targetH / rowHeight) + 4)
 
   // Repeatable but uneven programme widths so the grid breathes.
   const PROGRAMME_PATTERNS = [
@@ -220,7 +239,7 @@ function renderEpgSkeletonInto(target, label) {
   // Time header strip - matches the real grid's tick rhythm.
   const header = document.createElement("div")
   header.className = "epg-sk-head"
-  header.style.setProperty("--ch", `${CHANNEL_W}px`)
+  header.style.setProperty("--ch", `${channelColWidth}px`)
   header.style.setProperty("--h", `${HEADER_H}px`)
   const headerTrack = document.createElement("div")
   headerTrack.className = "epg-sk-head-track"
@@ -243,8 +262,8 @@ function renderEpgSkeletonInto(target, label) {
   // Body rows - structural mirror of the real grid.
   const body = document.createElement("div")
   body.className = "epg-sk-body"
-  body.style.setProperty("--row", `${ROW_H}px`)
-  body.style.setProperty("--ch", `${CHANNEL_W}px`)
+  body.style.setProperty("--row", `${rowHeight}px`)
+  body.style.setProperty("--ch", `${channelColWidth}px`)
   for (let r = 0; r < ROWS; r++) {
     const row = document.createElement("div")
     row.className = "epg-sk-row"
@@ -300,7 +319,7 @@ function renderEpgSkeletonInto(target, label) {
   // Now-line accent - quiet fuchsia hint about a third in.
   const now = document.createElement("div")
   now.className = "epg-sk-now"
-  now.style.left = `${CHANNEL_W + HOUR_W * 1.8}px`
+  now.style.left = `${channelColWidth + HOUR_W * 1.8}px`
   root.appendChild(now)
 
   target.replaceChildren(root)
@@ -357,7 +376,7 @@ function buildTimeline() {
 }
 
 function trackViewportWidth() {
-  const width = (gridEl?.clientWidth || 0) - CHANNEL_COL_WIDTH
+  const width = (gridEl?.clientWidth || 0) - channelColWidth
   return width > 0 ? width : FALLBACK_VIEWPORT_WIDTH
 }
 
@@ -517,22 +536,23 @@ const trackStripes =
 function renderChannelRow(channel) {
   const row = document.createElement("div")
   row.className = "epg-row flex items-stretch border-b border-line"
-  row.style.height = `${ROW_HEIGHT}px`
+  row.style.height = `${rowHeight}px`
 
   // Sticky channel info column.
   const info = document.createElement("button")
   info.type = "button"
+  const compact = isCompactChannelColumn(channelColWidth)
   info.className =
-    "shrink-0 sticky left-0 z-10 bg-bg flex items-center gap-2 px-3 border-r border-line " +
+    `shrink-0 sticky left-0 z-10 bg-bg flex items-center gap-2 ${compact ? "px-2" : "px-3"} border-r border-line ` +
     "text-left cursor-pointer outline-none hover:bg-surface-2 focus-visible:bg-surface-2 focus-visible:ring-1 focus-visible:ring-accent"
-  info.style.width = `${CHANNEL_COL_WIDTH}px`
+  info.style.width = `${channelColWidth}px`
   info.title = channel.name
   info.setAttribute("aria-label", `${channel.name} - ${t("epg.watchNow")}`)
   info.addEventListener("click", () => navigateToLive(channel))
 
   const logo = document.createElement("div")
   logo.className =
-    "h-9 w-9 shrink-0 rounded-md overflow-hidden ring-1 ring-inset ring-line logo-skel"
+    `${compact ? "h-8 w-8" : "h-9 w-9"} shrink-0 rounded-md overflow-hidden ring-1 ring-inset ring-line logo-skel`
   const safeLogo = channel.logo ? safeHttpUrl(channel.logo) : null
   if (safeLogo) {
     const img = document.createElement("img")
@@ -570,8 +590,26 @@ function renderChannelRow(channel) {
   const nameWrap = document.createElement("div")
   nameWrap.className = "min-w-0 flex-1"
   const nameEl = document.createElement("div")
-  nameEl.className = "truncate text-sm font-medium text-fg"
+  nameEl.className = compact
+    ? "line-clamp-2 break-words text-xs leading-tight font-medium text-fg"
+    : "truncate text-sm font-medium text-fg"
   nameEl.textContent = channel.name
+  nameWrap.appendChild(nameEl)
+  info.appendChild(nameWrap)
+  if (!compact) nameWrap.appendChild(buildChannelSubLine(channel))
+
+  row.appendChild(info)
+
+  const track = document.createElement("div")
+  track.className = "epg-track relative shrink-0"
+  track.style.width = `${timeline.width}px`
+  track.style.backgroundImage = trackStripes
+
+  row.appendChild(track)
+  return { row, track }
+}
+
+function buildChannelSubLine(channel) {
   const sub = document.createElement("div")
   sub.className = "truncate text-2xs text-fg-3 tabular-nums"
   const resolved = effectiveTvgId(channel, channel.playlistId)
@@ -585,18 +623,7 @@ function renderChannelRow(channel) {
   } else {
     sub.textContent = resolved || channel.tvgId || ""
   }
-  nameWrap.append(nameEl, sub)
-  info.appendChild(nameWrap)
-
-  row.appendChild(info)
-
-  const track = document.createElement("div")
-  track.className = "epg-track relative shrink-0"
-  track.style.width = `${timeline.width}px`
-  track.style.backgroundImage = trackStripes
-
-  row.appendChild(track)
-  return { row, track }
+  return sub
 }
 
 function buildProgrammeCell(channel, rowIdx, cellInfo, nowMs) {
@@ -610,7 +637,7 @@ function buildProgrammeCell(channel, rowIdx, cellInfo, nowMs) {
   cell.dataset.rowIdx = String(rowIdx)
   cell.className =
     "epg-cell absolute top-1 bottom-1 rounded-lg px-2 " +
-    (ROW_HEIGHT <= 44 ? "py-0.5 " : "py-1 ") +
+    (rowHeight <= 44 ? "py-0.5 " : "py-1 ") +
     "flex flex-col justify-center gap-0.5 leading-tight text-left outline-none " +
     "border transition-[background-color,color,border-color,transform] duration-150 ease-out overflow-hidden " +
     "active:scale-[0.97] " +
@@ -720,7 +747,7 @@ function renderNowLine() {
   line.dataset.nowLine = ""
   line.className =
     "epg-now-line absolute top-0 bottom-0 w-px bg-accent pointer-events-none z-[9]"
-  line.style.left = `${CHANNEL_COL_WIDTH + x}px`
+  line.style.left = `${channelColWidth + x}px`
   bodyEl.appendChild(line)
 }
 
@@ -750,11 +777,11 @@ function renderVirtualWindow() {
   const viewportH = gridEl.clientHeight || 0
   const startIdx = Math.max(
     0,
-    Math.floor(scrollTop / ROW_HEIGHT) - OVERSCAN_ROWS
+    Math.floor(scrollTop / rowHeight) - OVERSCAN_ROWS
   )
   const endIdx = Math.min(
     total,
-    Math.ceil((scrollTop + viewportH) / ROW_HEIGHT) + OVERSCAN_ROWS
+    Math.ceil((scrollTop + viewportH) / rowHeight) + OVERSCAN_ROWS
   )
 
   if (
@@ -784,7 +811,7 @@ function renderVirtualWindow() {
       : []
     const { row, track } = renderChannelRow(channel)
     row.style.position = "absolute"
-    row.style.top = `${idx * ROW_HEIGHT}px`
+    row.style.top = `${idx * rowHeight}px`
     row.style.left = "0"
     row.style.right = "0"
     row.dataset.rowIdx = String(idx)
@@ -869,13 +896,13 @@ function focusCellInRow(rowIdx, anchorX) {
 
 function ensureRowVisible(rowIdx) {
   if (!gridEl) return
-  const top = rowIdx * ROW_HEIGHT
+  const top = rowIdx * rowHeight
   const visTop = gridEl.scrollTop
   const visBottom = visTop + gridEl.clientHeight
   if (top < visTop) {
-    gridEl.scrollTop = Math.max(0, top - ROW_HEIGHT * 2)
-  } else if (top + ROW_HEIGHT > visBottom) {
-    gridEl.scrollTop = top + ROW_HEIGHT - gridEl.clientHeight + ROW_HEIGHT * 2
+    gridEl.scrollTop = Math.max(0, top - rowHeight * 2)
+  } else if (top + rowHeight > visBottom) {
+    gridEl.scrollTop = top + rowHeight - gridEl.clientHeight + rowHeight * 2
   }
 }
 
@@ -901,7 +928,7 @@ gridEl?.addEventListener(
     if (!total) return
     const pageRows = Math.max(
       1,
-      Math.floor((gridEl?.clientHeight || ROW_HEIGHT) / ROW_HEIGHT) - 1
+      Math.floor((gridEl?.clientHeight || rowHeight) / rowHeight) - 1
     )
     let next = fromIdx
     switch (event.key) {
@@ -1106,7 +1133,7 @@ function render() {
   hideStatus()
 
   timeline = timeline ?? buildTimeline()
-  const totalWidth = CHANNEL_COL_WIDTH + timeline.width
+  const totalWidth = channelColWidth + timeline.width
   // Apply width to the inner sliding rail in case CSS hasn't.
   bodyEl.style.minWidth = `${totalWidth}px`
   headerInner.parentElement.style.minWidth = `${totalWidth}px`
@@ -1122,7 +1149,7 @@ function render() {
   virtualizedRangeEnd = -1
 
   const tailH = channels.length === MAX_CHANNELS ? 32 : 0
-  bodyEl.style.height = `${channels.length * ROW_HEIGHT + tailH}px`
+  bodyEl.style.height = `${channels.length * rowHeight + tailH}px`
 
   renderVirtualWindow()
   renderNowLine()
@@ -1131,7 +1158,7 @@ function render() {
     const tail = document.createElement("div")
     tail.className =
       "p-3 text-fg-3 text-xs text-center absolute left-0 right-0"
-    tail.style.top = `${channels.length * ROW_HEIGHT}px`
+    tail.style.top = `${channels.length * rowHeight}px`
     tail.textContent = t("epg.showingFirst", { n: MAX_CHANNELS })
     bodyEl.appendChild(tail)
   }
@@ -1142,6 +1169,39 @@ function render() {
     window.SpatialNavigation?.makeFocusable?.()
   } catch {}
 }
+
+function captureGridFocus() {
+  const focused = document.activeElement as HTMLElement | null
+  const row = focused?.closest<HTMLElement>(".epg-row")
+  if (!row || !bodyEl?.contains(row)) return null
+  const rowIdx = Number(row.dataset.rowIdx)
+  const cells = Array.from(rowStates.get(rowIdx)?.cells ?? [])
+  return { rowIdx, cellKey: cells.find(([, cell]) => cell === focused)?.[0] }
+}
+
+function restoreGridFocus({ rowIdx, cellKey }) {
+  const target =
+    rowStates.get(rowIdx)?.cells.get(cellKey) ??
+    (renderedRows.get(rowIdx)?.firstElementChild as HTMLElement | undefined)
+  target?.focus({ preventScroll: true })
+}
+
+function onViewportResize() {
+  const previousRowHeight = rowHeight
+  if (!updateGeometry()) return
+  const skeleton = statusEl?.querySelector(".epg-sk")
+  if (skeleton) renderEpgSkeletonInto(statusEl, skeleton.getAttribute("aria-label"))
+  if (!gridEl || !timeline || gridEl.classList.contains("hidden")) return
+  const { scrollLeft, scrollTop } = gridEl
+  const gridFocus = captureGridFocus()
+  render()
+  gridEl.scrollLeft = scrollLeft
+  gridEl.scrollTop = scrollTop * (rowHeight / previousRowHeight)
+  syncViewToScroll()
+  if (gridFocus) restoreGridFocus(gridFocus)
+}
+
+window.addEventListener("resize", debounce(onViewportResize, 150))
 
 // ----------------------------
 // Loaders

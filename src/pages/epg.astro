@@ -8,9 +8,9 @@ import { IconRefresh, IconArrowLeft, IconChevronDown, IconChevronLeft, IconChevr
 <Layout pageTitle="EPG" showVersion={false}>
 	<main
 		class="w-full max-w-480 mx-auto px-4 md:px-6 lg:px-8 pt-4 lg:pt-6 md:landscape:pt-6 pb-6
-			flex flex-col gap-3 flex-1 min-h-0">
+			flex flex-col gap-3 flex-1 min-h-0 landscape-phone:pt-2 landscape-phone:pb-2 landscape-phone:gap-2">
 
-		<header class="route-hero shrink-0">
+		<header class="route-hero shrink-0 landscape-phone:sr-only!">
 			<h1 data-i18n="page.epg.title" class="route-hero__title">Programme guide</h1>
 			<p
 				id="epg-title"
@@ -20,24 +20,28 @@ import { IconRefresh, IconArrowLeft, IconChevronDown, IconChevronLeft, IconChevr
 		</header>
 
 		<!-- Toolbar -->
-		<section class="flex items-center gap-3 shrink-0 flex-wrap">
+		<section
+			class="flex items-center gap-2 sm:gap-3 shrink-0 flex-wrap
+				landscape-phone:relative landscape-phone:flex-nowrap landscape-phone:gap-2 landscape-phone:p-1 landscape-phone:-m-1
+				landscape-phone:overflow-x-auto landscape-phone:scrollbar-none landscape-phone:[&::-webkit-scrollbar]:hidden">
 			<a
 				href="/livetv"
 				aria-label="Back to Live TV"
 				data-i18n-attr="aria-label:page.livetv.title"
-				class="rounded-xl border border-line bg-surface px-3 py-2 text-sm text-fg-2 inline-flex items-center gap-2
+				class="rounded-xl border border-line bg-surface min-h-11 min-w-11 px-3 py-2 text-sm text-fg-2 inline-flex items-center justify-center gap-2 landscape-phone:shrink-0
 					hover:bg-surface-2 focus-visible:bg-surface-2 focus-visible:border-accent transition-colors">
 				<IconArrowLeft aria-hidden="true" stroke={2} class="size-4" />
-				<span data-i18n="page.livetv.title">Live TV</span>
+				<span data-i18n="page.livetv.title" class="landscape-phone:hidden">Live TV</span>
 			</a>
 			<button
 				id="epg-category-picker-trigger"
 				type="button"
 				aria-haspopup="dialog"
 				aria-controls="epg-category-picker-dialog"
-				class="rounded-xl border border-line bg-surface px-3 py-2 text-sm flex items-center gap-2 text-left max-w-[18rem] min-w-0
+				class="rounded-xl border border-line bg-surface px-3 py-2 text-sm flex items-center gap-2 text-left max-w-[18rem] min-w-0 min-h-11 max-sm:grow max-sm:basis-40
+					landscape-phone:min-w-24 landscape-phone:max-w-40
 					hover:bg-surface-2 focus-visible:bg-surface-2 focus-visible:border-accent transition-colors">
-				<span data-i18n="list.category" class="text-fg-3 shrink-0">Category</span>
+				<span data-i18n="list.category" class="text-fg-3 shrink-0 landscape-phone:sr-only">Category</span>
 				<span
 					id="epg-category-picker-label"
 					data-i18n="list.allCategories"
@@ -48,95 +52,99 @@ import { IconRefresh, IconArrowLeft, IconChevronDown, IconChevronLeft, IconChevr
 					class="size-4 text-fg-3 shrink-0"
 				/>
 			</button>
-			<button
-				id="epg-prev-day"
-				type="button"
-				aria-label="Previous day"
-				title="Previous day"
-				data-i18n-attr="aria-label:epg.previousDay;title:epg.previousDay"
-				class="rounded-xl border border-line bg-surface min-h-11 min-w-11 text-fg-2 inline-flex items-center justify-center shrink-0
-					hover:bg-surface-2 focus-visible:bg-surface-2 focus-visible:border-accent transition-colors
-					disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none">
-				<IconChevronLeft aria-hidden="true" stroke={2} class="size-4" />
-			</button>
-			<span
-				id="epg-day-label"
-				aria-live="polite"
-				class="text-xs text-fg-3 tabular-nums whitespace-nowrap px-1 shrink-0">
-				Today
-			</span>
-			<button
-				id="epg-next-day"
-				type="button"
-				aria-label="Next day"
-				title="Next day"
-				data-i18n-attr="aria-label:epg.nextDay;title:epg.nextDay"
-				class="rounded-xl border border-line bg-surface min-h-11 min-w-11 text-fg-2 inline-flex items-center justify-center shrink-0
-					hover:bg-surface-2 focus-visible:bg-surface-2 focus-visible:border-accent transition-colors
-					disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none">
-				<IconChevronRight aria-hidden="true" stroke={2} class="size-4" />
-			</button>
-			<button
-				id="epg-earlier"
-				type="button"
-				aria-label="Earlier"
-				title="Earlier"
-				data-i18n-attr="aria-label:epg.earlier;title:epg.earlier"
-				class="rounded-xl border border-line bg-surface min-h-11 min-w-11 text-fg-2 inline-flex items-center justify-center shrink-0
-					hover:bg-surface-2 focus-visible:bg-surface-2 focus-visible:border-accent transition-colors">
-				<IconChevronsLeft aria-hidden="true" stroke={2} class="size-4" />
-			</button>
-			<button
-				id="epg-now"
-				type="button"
-				aria-label="Snap timeline to now"
-				title="Snap to now"
-				data-i18n-attr="aria-label:epg.now;title:epg.now"
-				class="rounded-xl border border-line bg-surface min-h-11 min-w-11 px-2 sm:px-3 text-sm text-fg-2 inline-flex items-center justify-center gap-2 shrink-0
-					hover:bg-surface-2 focus-visible:bg-surface-2 focus-visible:border-accent transition-colors">
-				<IconClockHour3 aria-hidden="true" stroke={2} class="size-4" />
-				<span data-i18n="epg.now" class="hidden sm:inline">Now</span>
-			</button>
-			<button
-				id="epg-later"
-				type="button"
-				aria-label="Later"
-				title="Later"
-				data-i18n-attr="aria-label:epg.later;title:epg.later"
-				class="rounded-xl border border-line bg-surface min-h-11 min-w-11 text-fg-2 inline-flex items-center justify-center shrink-0
-					hover:bg-surface-2 focus-visible:bg-surface-2 focus-visible:border-accent transition-colors">
-				<IconChevronsRight aria-hidden="true" stroke={2} class="size-4" />
-			</button>
-			<button
-				id="epg-refresh"
-				type="button"
-				aria-label="Refresh EPG"
-				data-i18n-attr="aria-label:downloads.refresh"
-				class="rounded-xl border border-line bg-surface min-h-11 min-w-11 text-fg-2 inline-flex items-center justify-center
-					hover:bg-surface-2 focus-visible:bg-surface-2 focus-visible:border-accent transition-colors">
-				<IconRefresh aria-hidden="true" stroke={2} class="size-4" />
-			</button>
-			<button
-				id="epg-map-open"
-				type="button"
-				aria-haspopup="dialog"
-				aria-controls="epg-map-dialog"
-				aria-label="Manage EPG channel mapping"
-				title="Manage EPG channel mapping"
-				data-i18n-attr="aria-label:epg.map.openDialog;title:epg.map.openDialog"
-				class="rounded-xl border border-line bg-surface p-2 sm:px-3 text-sm text-fg-2 inline-flex items-center gap-2 shrink-0
-					hover:bg-surface-2 focus-visible:bg-surface-2 focus-visible:border-accent transition-colors">
-				<IconLink aria-hidden="true" stroke={2} class="size-4" />
-				<span data-i18n="epg.map.openDialog" class="hidden sm:inline">Map channels</span>
-			</button>
-			<div class="w-full sm:w-auto sm:flex-1 sm:min-w-56 sm:max-w-sm sm:ms-auto">
-				<SearchInput
-					id="epg-search"
-					label="Search programmes"
-					placeholder="Search programmes…"
-					labelKey="epg.search.label"
-					placeholderKey="epg.search.placeholder"
-				/>
+			<div class="flex items-center gap-2 w-full sm:contents landscape-phone:contents">
+				<button
+					id="epg-prev-day"
+					type="button"
+					aria-label="Previous day"
+					title="Previous day"
+					data-i18n-attr="aria-label:epg.previousDay;title:epg.previousDay"
+					class="rounded-xl border border-line bg-surface min-h-11 min-w-11 text-fg-2 inline-flex items-center justify-center shrink-0
+						hover:bg-surface-2 focus-visible:bg-surface-2 focus-visible:border-accent transition-colors
+						disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none">
+					<IconChevronLeft aria-hidden="true" stroke={2} class="size-4" />
+				</button>
+				<span
+					id="epg-day-label"
+					aria-live="polite"
+					class="text-xs text-fg-3 tabular-nums whitespace-nowrap px-1 max-sm:min-w-0 max-sm:truncate sm:shrink-0 landscape-phone:shrink-0">
+					Today
+				</span>
+				<button
+					id="epg-next-day"
+					type="button"
+					aria-label="Next day"
+					title="Next day"
+					data-i18n-attr="aria-label:epg.nextDay;title:epg.nextDay"
+					class="rounded-xl border border-line bg-surface min-h-11 min-w-11 text-fg-2 inline-flex items-center justify-center shrink-0
+						hover:bg-surface-2 focus-visible:bg-surface-2 focus-visible:border-accent transition-colors
+						disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none">
+					<IconChevronRight aria-hidden="true" stroke={2} class="size-4" />
+				</button>
+				<button
+					id="epg-earlier"
+					type="button"
+					aria-label="Earlier"
+					title="Earlier"
+					data-i18n-attr="aria-label:epg.earlier;title:epg.earlier"
+					class="rounded-xl border border-line bg-surface min-h-11 min-w-11 text-fg-2 inline-flex items-center justify-center shrink-0
+						hover:bg-surface-2 focus-visible:bg-surface-2 focus-visible:border-accent transition-colors">
+					<IconChevronsLeft aria-hidden="true" stroke={2} class="size-4" />
+				</button>
+				<button
+					id="epg-now"
+					type="button"
+					aria-label="Snap timeline to now"
+					title="Snap to now"
+					data-i18n-attr="aria-label:epg.now;title:epg.now"
+					class="rounded-xl border border-line bg-surface min-h-11 min-w-11 px-2 sm:px-3 text-sm text-fg-2 inline-flex items-center justify-center gap-2 shrink-0
+						hover:bg-surface-2 focus-visible:bg-surface-2 focus-visible:border-accent transition-colors">
+					<IconClockHour3 aria-hidden="true" stroke={2} class="size-4" />
+					<span data-i18n="epg.now" class="hidden sm:inline landscape-phone:hidden">Now</span>
+				</button>
+				<button
+					id="epg-later"
+					type="button"
+					aria-label="Later"
+					title="Later"
+					data-i18n-attr="aria-label:epg.later;title:epg.later"
+					class="rounded-xl border border-line bg-surface min-h-11 min-w-11 text-fg-2 inline-flex items-center justify-center shrink-0
+						hover:bg-surface-2 focus-visible:bg-surface-2 focus-visible:border-accent transition-colors">
+					<IconChevronsRight aria-hidden="true" stroke={2} class="size-4" />
+				</button>
+			</div>
+			<div class="flex items-center gap-2 w-full sm:contents landscape-phone:contents">
+				<button
+					id="epg-refresh"
+					type="button"
+					aria-label="Refresh EPG"
+					data-i18n-attr="aria-label:downloads.refresh"
+					class="rounded-xl border border-line bg-surface min-h-11 min-w-11 text-fg-2 inline-flex items-center justify-center landscape-phone:shrink-0
+						hover:bg-surface-2 focus-visible:bg-surface-2 focus-visible:border-accent transition-colors">
+					<IconRefresh aria-hidden="true" stroke={2} class="size-4" />
+				</button>
+				<button
+					id="epg-map-open"
+					type="button"
+					aria-haspopup="dialog"
+					aria-controls="epg-map-dialog"
+					aria-label="Manage EPG channel mapping"
+					title="Manage EPG channel mapping"
+					data-i18n-attr="aria-label:epg.map.openDialog;title:epg.map.openDialog"
+					class="rounded-xl border border-line bg-surface min-h-11 min-w-11 p-2 sm:px-3 text-sm text-fg-2 inline-flex items-center justify-center gap-2 shrink-0
+						hover:bg-surface-2 focus-visible:bg-surface-2 focus-visible:border-accent transition-colors">
+					<IconLink aria-hidden="true" stroke={2} class="size-4" />
+					<span data-i18n="epg.map.openDialog" class="hidden sm:inline landscape-phone:hidden">Map channels</span>
+				</button>
+				<div class="flex-1 min-w-36 sm:min-w-56 sm:max-w-sm sm:ms-auto landscape-phone:min-w-36">
+					<SearchInput
+						id="epg-search"
+						label="Search programmes"
+						placeholder="Search programmes…"
+						labelKey="epg.search.label"
+						placeholderKey="epg.search.placeholder"
+					/>
+				</div>
 			</div>
 		</section>
 
@@ -158,7 +166,7 @@ import { IconRefresh, IconArrowLeft, IconChevronDown, IconChevronLeft, IconChevr
 				class="sticky top-0 z-30 flex items-stretch border-b border-line bg-bg/95 backdrop-blur-sm">
 				<div
 					class="shrink-0 sticky left-0 z-30 bg-bg border-r border-line"
-					style="width: 240px; height: 40px;">
+					style="width: var(--epg-ch, 240px); height: 40px;">
 				</div>
 				<div
 					id="epg-time-header-inner"
