@@ -16,6 +16,8 @@ import { notify } from "@/scripts/lib/notify"
 import { t } from "@/scripts/lib/i18n.js"
 import { sanitizeFilename } from "@/scripts/lib/format.ts"
 import { buildNfo } from "@/scripts/lib/nfo.ts"
+import { recoveryFileValid, recoveryFileKey, recoveryTitle, uniqueRecoveryMatch } from "@/scripts/lib/media-recovery"
+import { artworkKinds, buildArtworkIndex, downloadPosterUrl, resolveRecoveredArtwork } from "@/scripts/lib/recovery-artwork"
 import {
   nativeDownloadBridge,
   isNativeDownloadActive as bridgeIsNativeDownloadActive,
@@ -83,7 +85,7 @@ function readState() {
   }
 }
 
-function writeState(list) {
+function writeState(list, deferEvent = false) {
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(list))
   } catch (e) {
@@ -92,7 +94,8 @@ function writeState(list) {
       e
     )
   }
-  document.dispatchEvent(new CustomEvent(EVT_LIST, { detail: list }))
+  if (deferEvent) queueMicrotask(() => document.dispatchEvent(new CustomEvent(EVT_LIST, { detail: readState() })))
+  else document.dispatchEvent(new CustomEvent(EVT_LIST, { detail: list }))
 }
 
 function uuid() {
@@ -109,6 +112,23 @@ function uuid() {
 
 export function listDownloads() {
   return readState()
+}
+
+/** Bind a recovered file to a catalog entry only when the filename matches uniquely. */
+export function findDownloadForCatalog(catalog) {
+  if (!catalog?.url || !catalog?.source || !catalog.title) return null
+  const list = readState()
+  const existing = list.find((item) => item.url === catalog.url ||
+    (catalog.source.playlistId && catalog.source.id != null &&
+      item.source?.playlistId === catalog.source.playlistId &&
+      item.source?.kind === catalog.source.kind && String(item.source?.id) === String(catalog.source.id)))
+  if (existing) return existing
+  if (!AFs.isAndroidFsActive()) return null
+  const recovered = uniqueRecoveryMatch(list, catalog)
+  if (!recovered) return null
+  const matched = { ...recovered, url: catalog.url, title: catalog.title, source: catalog.source }
+  writeState(list.map((item) => item.id === recovered.id ? matched : item), true)
+  return matched
 }
 
 export function isDownloadable() {
@@ -820,6 +840,8 @@ export async function startDownload({ url, title, ext, source, nfo }) {
   }
 
   const resolvedExt = ext || inferExt(url)
+  const recovered = source && findDownloadForCatalog({ url, title, ext: resolvedExt, source })
+  if (recovered?.status === "done" && recovered.recovery && await findCompletedDownloadPath(url)) return recovered.id
   const filename = sanitizeFilename(title || "download") + "." + resolvedExt
 
   let fullPath
@@ -1053,16 +1075,9 @@ export async function pruneMissingDownloads() {
  *
  * @returns {Promise<{ scanned: number, imported: number, skipped: number, missing: number, error?: string }>}
  */
-export async function scanDownloadsFolder() {
-  if (!isTauri || AFs.isAndroidFsActive()) {
-    return {
-      scanned: 0,
-      imported: 0,
-      skipped: 0,
-      missing: 0,
-      error: "Folder scan is desktop-only.",
-    }
-  }
+export async function scanDownloadsFolder(options = {}) {
+  if (AFs.isAndroidFsActive()) return scanAndroidDownloadsFolder(options)
+  if (!isTauri) return { scanned: 0, imported: 0, skipped: 0, missing: 0, error: "Folder scan is unavailable." }
   const dir = getDownloadDir()
   if (!dir) {
     return {
@@ -1190,6 +1205,184 @@ export async function scanDownloadsFolder() {
 
   if (imported) writeState(list)
   return { scanned, imported, skipped, missing }
+}
+
+
+// Android restores from a granted SAF folder, or reads its accessible default
+// MediaStore files without additional permissions. The grant must be renewed after uninstall.
+const RESTORE_FOLDER_KEY = "xt_restore_folder"
+let androidScanPromise = null
+function nativeMediaScan(tree) {
+  const bridge = window.AndroidMedia
+  if (!bridge || typeof bridge.scan !== "function") return Promise.reject(new Error("Folder scan unavailable."))
+  return new Promise((resolve, reject) => {
+    const id = uuid()
+    const handler = (event) => {
+      if (event.detail?.id !== id) return
+      cleanup()
+      if (event.detail.error) reject(new Error(event.detail.error))
+      else resolve(Array.isArray(event.detail.files) ? event.detail.files : [])
+    }
+    const cleanup = () => {
+      clearTimeout(timer)
+      document.removeEventListener("xt:media-scan", handler)
+    }
+    const timer = setTimeout(() => { cleanup(); reject(new Error("Folder scan timed out.")) }, 120000)
+    document.addEventListener("xt:media-scan", handler)
+    try {
+      if (!bridge.scan(tree || "", id)) { cleanup(); reject(new Error("Unable to start folder scan.")) }
+    } catch (error) { cleanup(); reject(error) }
+  })
+}
+function scanAndroidDownloadsFolder({ chooseFolder = false } = {}) {
+  if (androidScanPromise) return chooseFolder ? androidScanPromise.then(() => scanAndroidDownloadsFolder({ chooseFolder: true })) : androidScanPromise
+  androidScanPromise = (async () => {
+    const empty = { scanned: 0, imported: 0, skipped: 0, missing: 0 }
+    if (!isTauri || !window.AndroidMedia) return { ...empty, error: "Folder scan unavailable." }
+    try {
+      let tree = localStorage.getItem(RESTORE_FOLDER_KEY) || getDownloadDir() || ""
+      if (chooseFolder) {
+        const picked = await AFs.pickDirectory()
+        if (!picked) return { ...empty, cancelled: true }
+        tree = AFs.serializeUri(picked)
+        localStorage.setItem(RESTORE_FOLDER_KEY, tree)
+      }
+      const files = await nativeMediaScan(nativeUriString(tree))
+      const list = readState()
+      const knownPaths = new Set(list.map((item) => nativeUriString(item.path)))
+      const knownKeys = new Map(list.filter((item) => item.recovery).map((item) => [recoveryFileKey(item.recovery), item]))
+      const knownNames = new Map()
+      for (const item of list) {
+        if (item.recovery) continue
+        const key = (sanitizeFilename(item.title || "") + "." + (item.ext || inferExt(item.url))).normalize("NFC").toLowerCase()
+        const existing = knownNames.get(key) || []
+        existing.push(item)
+        knownNames.set(key, existing)
+      }
+      let imported = 0, skipped = 0
+      for (const file of files) {
+        if (!recoveryFileValid(file)) { skipped++; continue }
+        const key = recoveryFileKey(file)
+        const prior = knownKeys.get(key)
+        if (prior || knownPaths.has(file.uri)) {
+          // Prefer a newly granted SAF URI over a previous MediaStore URI for a restored record.
+          if (prior && tree && prior.path !== file.uri) {
+            prior.path = file.uri
+            prior.recovery = file
+            prior.mediaStore = false
+            prior.bytesDone = file.bytes
+            prior.bytesTotal = file.bytes
+            imported++
+          } else skipped++
+          continue
+        }
+        // Do not mistake an in-progress/paused file for a finished older download.
+        const sameName = knownNames.get(file.name.normalize("NFC").toLowerCase())?.some(
+          (item) => item.status !== "done" || item.bytesDone === file.bytes
+        )
+        if (sameName) { skipped++; continue }
+        const id = uuid()
+        const recovered = {
+          id, url: "xt-local:" + id, title: recoveryTitle(file.name), path: file.uri,
+          ext: file.name.split(".").pop().toLowerCase(), bytesDone: file.bytes, bytesTotal: file.bytes,
+          status: "done", startedAt: file.modified || Date.now(), error: "", source: null,
+          recovery: file, mediaStore: !tree,
+        }
+        list.push(recovered)
+        knownPaths.add(file.uri)
+        knownKeys.set(key, recovered)
+        imported++
+      }
+      if (imported) writeState(list)
+      void restoreDownloadArtwork()
+      return { scanned: files.length, imported, skipped, missing: 0 }
+    } catch (error) {
+      return { ...empty, error: String(error?.message || error) }
+    }
+  })().finally(() => { androidScanPromise = null })
+  return androidScanPromise
+}
+// Enrich restored records with catalog artwork, without creating any shared files.
+let artworkPromise = null
+let artworkRetry = false
+let artworkRetryFetch = false
+export function restoreDownloadArtwork({ allowFetch = true } = {}) {
+  if (!isTauri || !AFs.isAndroidFsActive()) return Promise.resolve(0)
+  const pending = readState().filter((item) => item.recovery && item.status === "done" && !downloadPosterUrl(item))
+  if (!pending.length) return Promise.resolve(0)
+  if (artworkPromise) {
+    artworkRetry = true
+    artworkRetryFetch = artworkRetryFetch || allowFetch
+    return artworkPromise
+  }
+  artworkPromise = (async () => {
+    const { getActiveEntry, entryToCreds } = await import("@/scripts/lib/creds.js")
+    const active = await getActiveEntry()
+    if (!active?._id) return 0
+    const creds = entryToCreds(active)
+    const playlistId = active._id
+    const { hydrate, getCached } = await import("@/scripts/lib/cache.js")
+    const kinds = new Set(pending.flatMap(artworkKinds))
+    const indices = {}
+    for (const kind of kinds) {
+      try {
+        await hydrate(playlistId, kind)
+        let rows = getCached(playlistId, kind)?.data
+        if ((!Array.isArray(rows) || !rows.length) && allowFetch && creds?.user && creds?.pass) {
+          const { ensureVod, ensureSeries } = await import("@/scripts/lib/catalog.js")
+          rows = await (kind === "vod" ? ensureVod : ensureSeries)(creds, playlistId)
+        }
+        if (Array.isArray(rows) && rows.length) indices[kind] = buildArtworkIndex(rows)
+      } catch (error) {
+        log.warn("[xt:download] recovery artwork catalog unavailable:", kind, error?.message || error)
+      }
+    }
+    // The account may have changed during a network request. Do not apply the
+    // wrong provider's posters, and re-read state to avoid resurrecting deleted downloads.
+    if ((await getActiveEntry())?._id !== playlistId) return 0
+    const list = readState()
+    let changed = 0
+    const next = list.map((item) => {
+      if (downloadPosterUrl(item) || !item.recovery || item.status !== "done") return item
+      const poster = resolveRecoveredArtwork(item, playlistId, indices)
+      if (!poster) return item
+      changed++
+      return { ...item, recoveryPoster: poster }
+    })
+    if (changed) writeState(next)
+    return changed
+  })().catch((error) => {
+    log.warn("[xt:download] recovery artwork unavailable:", error?.message || error)
+    return 0
+  }).finally(() => {
+    artworkPromise = null
+    if (artworkRetry) {
+      const allowFetch = artworkRetryFetch
+      artworkRetry = false
+      artworkRetryFetch = false
+      void restoreDownloadArtwork({ allowFetch })
+    }
+  })
+  return artworkPromise
+}
+
+if (typeof document !== "undefined") {
+  // Catalog warmup can finish after folder recovery, and connectivity may return later.
+  document.addEventListener("xt:catalog-warmed", () => { void restoreDownloadArtwork({ allowFetch: false }) })
+  document.addEventListener("xt:cache-revalidated", (event) => {
+    if (event.detail?.kind === "vod" || event.detail?.kind === "series") void restoreDownloadArtwork({ allowFetch: false })
+  })
+  document.addEventListener("xt:active-changed", () => { void restoreDownloadArtwork({ allowFetch: false }) })
+}
+
+export async function autoRestoreAndroidDownloads() {
+  if (!isTauri || !AFs.isAndroidFsActive() || !window.AndroidMedia) return
+  try {
+    const last = Number(sessionStorage.getItem("xt_restore_scan_at") || 0)
+    if (Date.now() - last < 60000) return
+    sessionStorage.setItem("xt_restore_scan_at", String(Date.now()))
+    await scanAndroidDownloadsFolder()
+  } catch {}
 }
 
 export const DOWNLOADS_LIST_EVENT = EVT_LIST
@@ -1436,7 +1629,7 @@ async function reconcileNativeDownloads() {
   if (nativeDownloadBridge()) {
     reconcileNativeDownloads().catch((e) =>
       log.error("[xt:download] native reconcile failed:", e)
-    )
+    ).finally(() => { void autoRestoreAndroidDownloads() })
     return
   }
 

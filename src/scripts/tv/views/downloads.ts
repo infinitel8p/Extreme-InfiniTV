@@ -4,6 +4,8 @@ import { t, LOCALE_EVENT } from "@/scripts/lib/i18n"
 import { registerFocusSection, keepFocusedInView, remPx } from "@/scripts/tv/focus"
 import {
   listDownloads,
+  scanDownloadsFolder,
+  restoreDownloadArtwork,
   pauseDownload,
   resumeDownload,
   removeDownload,
@@ -15,7 +17,8 @@ import {
 import { playDownloadedItem, type DownloadItem } from "@/scripts/tv/playback-local"
 import { isAndroidFsActive, prettifyAndroidUri } from "@/scripts/lib/android-fs.js"
 import { getDownloadDir } from "@/scripts/lib/app-settings.js"
-import { mountCachedImage } from "@/scripts/lib/img-cache.ts"
+import { mountCachedImage, releaseCachedImages } from "@/scripts/lib/img-cache.ts"
+import { downloadPosterUrl } from "@/scripts/lib/recovery-artwork"
 import { confirmDialog } from "@/scripts/lib/confirm-dialog.ts"
 import { createActionSheet, type ActionSheetItem } from "@/scripts/tv/ui/action-sheet.ts"
 import { ICON_DOTS } from "@/scripts/lib/icons.ts"
@@ -234,7 +237,7 @@ const view: TvView = {
         "flex min-h-[3.5rem] min-w-0 flex-1 items-center gap-4 rounded-xl px-3 py-2 text-start outline-none " +
         "hover:bg-surface-2 tv-focus-inset"
 
-      const thumbSlot = buildThumb(item.source?.logo)
+      const thumbSlot = buildThumb(downloadPosterUrl(item))
       const thumbImg = thumbSlot.querySelector<HTMLImageElement>("img")
 
       const textCol = document.createElement("span")
@@ -272,7 +275,7 @@ const view: TvView = {
         statusEl,
         barShell,
         barFill,
-        logoUrl: item.source?.logo ?? null,
+        logoUrl: downloadPosterUrl(item),
         status: item.status,
       }
       paintRow(refs, item)
@@ -301,9 +304,10 @@ const view: TvView = {
     }
 
     function paintRow(refs: RowRefs, item: DownloadItem): void {
-      const logoUrl = item.source?.logo ?? null
+      const logoUrl = downloadPosterUrl(item)
       if (logoUrl !== refs.logoUrl) {
         refs.logoUrl = logoUrl
+        releaseCachedImages(refs.thumbSlot)
         refs.thumbSlot.replaceChildren()
         if (logoUrl) {
           const img = document.createElement("img")
@@ -411,6 +415,8 @@ const view: TvView = {
               <span data-role="count" class="text-sm text-fg-3"></span>
             </div>
             <p data-role="folder" class="hidden text-sm text-fg-3"></p>
+            <button type="button" data-role="restore" class="btn self-start rounded-lg tv-focus-inset" hidden></button>
+            <p data-role="restore-status" role="status" class="text-sm text-fg-3"></p>
           </header>
           <div data-role="scroller" class="min-h-0 flex-1 overflow-hidden">
             <div data-role="list" class="flex flex-col gap-1"></div>
@@ -435,6 +441,21 @@ const view: TvView = {
         emptyEl.append(heading, helper)
       }
 
+      const restoreBtn = root.querySelector<HTMLButtonElement>('[data-role="restore"]')!
+      const restoreStatus = root.querySelector<HTMLElement>('[data-role="restore-status"]')!
+      if (isAndroidFsActive()) {
+        restoreBtn.hidden = false
+        restoreBtn.textContent = t("settings.downloadsFolder.restoreLabel")
+        restoreBtn.addEventListener("click", async () => {
+          restoreBtn.disabled = true
+          restoreStatus.textContent = t("downloads.restore.scanning")
+          try {
+            const summary = await scanDownloadsFolder({ chooseFolder: true })
+            restoreStatus.textContent = summary.cancelled ? "" : summary.error ||
+              (summary.imported ? t("settings.toast.imported", { count: summary.imported }) : t("downloads.restore.noNew"))
+          } finally { restoreBtn.disabled = false }
+        })
+      }
       refreshFolderLabel()
 
       for (let i = 0; i < SKELETON_ROW_COUNT; i++) listEl!.appendChild(buildSkeletonRow())
@@ -468,6 +489,7 @@ const view: TvView = {
     }
 
     boot()
+    void restoreDownloadArtwork()
 
     return () => {
       destroyed = true

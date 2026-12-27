@@ -46,6 +46,7 @@ import {
   isDownloadable,
   inferExt,
   listDownloads,
+  findDownloadForCatalog,
   getLocalPlayableSrc,
   getLocalDownloadPath,
   tryAndroidIntentPlayback,
@@ -566,8 +567,17 @@ function syncWatchButton() {
 // ----------------------------
 // Episode list rendering
 // ----------------------------
+const episodeRecoverySpecs = new Map()
+function episodeRecoverySpec(ep, url) {
+  if (!series || !ep || !url) return null
+  const season = ep.season ?? currentSeason ?? null
+  const episode = ep.episode_num ?? null
+  const title = (series.name ? `${series.name} - ` : "") + `S${season || "?"}E${episode || "?"}` + (ep.title ? ` - ${ep.title}` : "")
+  return { url, title, ext: ep.container_extension || inferExt(url, "mp4"), source: { kind: "episode", playlistId: detailPlaylistId, id: ep.id, seriesId: series.id, seriesName: series.name || "", season, episode, logo: series.logo || null } }
+}
 function findDownloadByUrl(url) {
-  return listDownloads().find((d) => d.url === url) || null
+  const spec = episodeRecoverySpecs.get(url)
+  return spec ? findDownloadForCatalog(spec) : listDownloads().find((d) => d.url === url) || null
 }
 
 function downloadButtonState(d) {
@@ -669,6 +679,7 @@ function toIndex(value) {
 }
 
 function renderEpisodes() {
+  episodeRecoverySpecs.clear()
   if (!episodeList) return
   closeEpisodeMenu()
   episodeList.replaceChildren()
@@ -793,6 +804,8 @@ function renderEpisodes() {
     if (isDownloadable()) {
       const epUrl = buildEpisodeStreamUrl(ep)
       if (epUrl) {
+        const spec = episodeRecoverySpec(ep, epUrl)
+        if (spec) episodeRecoverySpecs.set(epUrl, spec)
         const dlBtn = document.createElement("button")
         dlBtn.type = "button"
         dlBtn.className =
@@ -895,7 +908,7 @@ function syncEpisodeDownloadButtons() {
   for (const btn of buttons) {
     const url = btn.dataset.dlUrl
     if (!url) continue
-    applyDownloadButtonState(btn, byUrl.get(url) || null)
+    applyDownloadButtonState(btn, byUrl.get(url) || findDownloadByUrl(url))
   }
 }
 
@@ -1717,11 +1730,20 @@ async function playEpisode(episode, options = {}) {
     },
   })
 
-  // Already probed by the mirror hop - re-resolving could re-pin back to the primary.
+  const originalSrc = buildEpisodeStreamUrl(episode)
+  const recoverySpec = episodeRecoverySpec(episode, originalSrc)
+  const localDownload = recoverySpec ? findDownloadForCatalog(recoverySpec) : null
+  if (localDownload?.status === "done" && localDownload.recovery) {
+    const { playDownloadedItem, localPlaybackAvailable } = await import("@/scripts/tv/playback-local")
+    if (requestId !== playRequestId) return
+    if (localPlaybackAvailable() && await playDownloadedItem(localDownload, () => requestId !== playRequestId)) return
+    if (requestId !== playRequestId) return
+  }
+  // Already probed by the mirror hop - re-resolving could re-pin to the primary.
   const src = options.overrideSrc
     ? options.overrideSrc
     : episode?._directUrl
-      ? buildEpisodeStreamUrl(episode)
+      ? originalSrc
       : await resolveStreamUrl((c) => buildEpisodeStreamUrl(episode, c), { entryId: detailPlaylistId })
   if (!src) return
   if (requestId !== playRequestId) return

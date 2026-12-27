@@ -25,12 +25,14 @@ import {
   isDownloadable,
   inferExt,
   listDownloads,
+  findDownloadForCatalog,
   DOWNLOADS_LIST_EVENT,
   DOWNLOAD_PROGRESS_EVENT,
 } from "@/scripts/lib/downloads.js"
 import { parseProviderTmdbId, type TvdbSeasonRef } from "@/scripts/lib/tvdb-proxy.ts"
 import { resolveTitleEnrichmentDetailed } from "@/scripts/lib/enrichment.ts"
 import { cleanSubtitleTitle } from "@/scripts/lib/subtitle-fetch.ts"
+import { buildSeriesStreamUrl } from "@/scripts/lib/stream-urls.ts"
 import type { TvdbEpisode } from "@/scripts/lib/tvdb-contract"
 import {
   fillHeroGaps,
@@ -283,9 +285,15 @@ const view: TvView = {
     }
 
     function findExistingEpisodeDownload(episodeId: string | number) {
-      return listDownloads().find(
-        (download: any) => download.source?.kind === "episode" && Number(download.source?.id) === Number(episodeId)
-      )
+      const entry = episodes.find((candidate) => String(candidate.id) === String(episodeId))
+      const target = entry ? { episodeId: entry.id, title: entry.title, season: entry.season, episodeNum: entry.episodeNum, containerExt: entry.containerExt } :
+        nextUp && String(nextUp.episodeId) === String(episodeId) ? nextUp : null
+      if (!series || !target || !creds?.host || !creds.user || !creds.pass) {
+        return listDownloads().find((download: any) => download.source?.playlistId === activePlaylistId && download.source?.kind === "episode" && String(download.source?.id) === String(episodeId))
+      }
+      const url = buildSeriesStreamUrl(creds, target.episodeId, target.containerExt)
+      const title = target.title || t("series.episode.fallback", { n: target.episodeNum })
+      return findDownloadForCatalog({ url, title: `${series.name} - S${target.season}E${target.episodeNum}${title ? " - " + title : ""}`, ext: target.containerExt || inferExt(url, "mp4"), source: { kind: "episode", playlistId: activePlaylistId, id: target.episodeId, seriesId, seriesName: series.name, season: target.season, episode: target.episodeNum, logo: series.logo } })
     }
 
     async function startEpisodePlayback(entry: EpisodeRow, resumeSeconds: number): Promise<void> {
@@ -357,7 +365,6 @@ const view: TvView = {
       })
       if (!confirmed) return
 
-      const { buildSeriesStreamUrl } = await import("@/scripts/lib/stream-urls.ts")
       const src = buildSeriesStreamUrl(creds, nextUp.episodeId, nextUp.containerExt)
       try {
         await startDownload({
