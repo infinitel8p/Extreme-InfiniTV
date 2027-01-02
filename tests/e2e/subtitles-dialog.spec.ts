@@ -90,6 +90,12 @@ async function startPlayback(page: Page): Promise<void> {
 
 const subtitlesDialog = (page: Page) => page.locator("dialog#movie-subtitle-delay-dialog[open]")
 
+const cueFontPx = (page: Page) =>
+  page.evaluate(() => {
+    const css = document.getElementById("xt-subtitle-scale-style")?.textContent ?? ""
+    return Number(css.match(/^video::cue \{ font-size: (\d+)px; \}$/)?.[1] ?? 0)
+  })
+
 for (const backend of BACKENDS) {
   test(`${backend}: Subtitles control opens the dialog and sets the size`, async ({ page }) => {
     await seed(page, backend)
@@ -113,11 +119,14 @@ for (const backend of BACKENDS) {
 
     const large = dialog.locator('[role="radiogroup"] [data-size="large"]')
     await expect(large).toHaveText("Large")
+    // 14px is the clamp floor, where the size ratio no longer holds
+    await expect.poll(() => cueFontPx(page)).toBeGreaterThan(14)
+    const normalCuePx = await cueFontPx(page)
     await large.click()
     await expect(large).toHaveAttribute("aria-checked", "true")
     await expect(dialog.locator('[data-size="normal"]')).toHaveAttribute("aria-checked", "false")
     expect(await page.evaluate(() => localStorage.getItem("xt_subs_scale"))).toBe("large")
-    await expect.poll(() => page.evaluate(() => document.getElementById("xt-subtitle-scale-style")?.textContent ?? "")).toContain("125%")
+    await expect.poll(async () => Math.abs((await cueFontPx(page)) - normalCuePx * 1.3)).toBeLessThanOrEqual(1.2)
 
     await page.keyboard.press("Escape")
     await expect(page.locator("dialog[open]")).toHaveCount(0)
