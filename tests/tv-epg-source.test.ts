@@ -13,6 +13,12 @@ vi.mock("@/scripts/lib/xtream-api.js", () => ({
   xtreamApiFetch: xtreamApiFetchMock,
 }))
 
+const getEntryByIdSyncMock = vi.hoisted(() => vi.fn())
+vi.mock("@/scripts/lib/creds.js", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  getEntryByIdSync: getEntryByIdSyncMock,
+}))
+
 import { tvEpgSource, toXtreamCreds } from "../src/scripts/tv/epg-source"
 import type { XtreamCreds } from "../src/scripts/lib/short-epg.ts"
 
@@ -45,6 +51,7 @@ beforeEach(() => {
   localStorageStore.clear()
   memoryConservativeMock.mockReturnValue(false)
   xtreamApiFetchMock.mockReset()
+  getEntryByIdSyncMock.mockReset()
 })
 
 afterEach(() => {
@@ -68,6 +75,18 @@ describe("tvEpgSource", () => {
     expect(tvEpgSource(m3uCreds)).toBe("xmltv-now-next")
     expect(tvEpgSource(null)).toBe("xmltv-now-next")
     expect(tvEpgSource(undefined)).toBe("xmltv-now-next")
+  })
+
+  it("skips short-epg when the playlist does not want provider EPG", () => {
+    memoryConservativeMock.mockReturnValue(true)
+    const creds = toXtreamCreds("p1", { host: "iptv.example.com", port: "8080", user: "alice", pass: "secret" })
+    getEntryByIdSyncMock.mockReturnValue({ _id: "p1", epgUrl: "https://manual.example/g.xml" })
+    expect(tvEpgSource(creds)).toBe("xmltv-now-next")
+    getEntryByIdSyncMock.mockReturnValue({ _id: "p1", disableProviderEpg: true })
+    expect(tvEpgSource(creds)).toBe("xmltv-now-next")
+    getEntryByIdSyncMock.mockReturnValue({ _id: "p1", additionalEpgUrls: ["https://extra.example/a.xml"] })
+    expect(tvEpgSource(creds)).toBe("short-epg")
+    expect(getEntryByIdSyncMock).toHaveBeenCalledWith("p1")
   })
 })
 

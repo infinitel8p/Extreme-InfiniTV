@@ -14,6 +14,7 @@ import {
   getPlaylistDnsOverride,
   getMergedEntries,
   getEntryById,
+  getEntryByIdSync,
   selectEntry,
   entryToCreds,
   xtreamCandidatesFor,
@@ -179,6 +180,7 @@ import {
   effectiveTvgId,
   displayedToUtcMs,
   utcToDisplayedMs,
+  entrySkipsProviderEpg,
   EPG_LOADED_EVENT,
   EPG_OFFSET_EVENT,
 } from "@/scripts/lib/epg-data.js"
@@ -429,10 +431,9 @@ document.addEventListener("xt:channel-epg-changed", (e) => {
   if (
     currentlyPlayingId &&
     detail.channelId != null &&
-    rowKey({ playlistId: detail.playlistId, id: detail.channelId }) === currentlyPlayingId &&
-    hasDirectUrl(currentlyPlayingId)
+    rowKey({ playlistId: detail.playlistId, id: detail.channelId }) === currentlyPlayingId
   ) {
-    paintSidePanelFromXmltv(currentlyPlayingId)
+    paintEpgSidePanel(currentlyPlayingId)
   }
   if (radioModeChannelId != null) paintRadioNowPlaying(radioModeChannelId)
 })
@@ -6522,6 +6523,10 @@ function paintEpgSidePanel(streamId) {
     if (epgDayIndicator) epgDayIndicator.textContent = ""
     return
   }
+  if (entrySkipsProviderEpg(getEntryByIdSync(channel.playlistId))) {
+    paintSidePanelFromXmltv(streamId)
+    return
+  }
   if (channelSupportsCatchup(channel)) {
     void paintSidePanelFromXtreamEpg(streamId, channel)
     return
@@ -6537,7 +6542,7 @@ function extendSidePanelPastWindow() {
   if (!channel) return
   if (epgSidePanelPastPages >= EPG_SIDE_PANEL_MAX_PAST_DAYS) return
 
-  const isM3uPanel = hasDirectUrl(streamId)
+  const isM3uPanel = hasDirectUrl(streamId) || entrySkipsProviderEpg(getEntryByIdSync(channel.playlistId))
   const isCatchupCapable = !isM3uPanel && channelSupportsCatchup(channel)
   const cachedXtreamEntries = isCatchupCapable ? peekXtreamFullEpgCache(channel) : null
   const previousPastPages = epgSidePanelPastPages
@@ -6587,7 +6592,7 @@ function extendSidePanelUpcomingWindow() {
   const channel = findChannel(streamId)
   if (!channel) return
 
-  const isM3uPanel = hasDirectUrl(streamId)
+  const isM3uPanel = hasDirectUrl(streamId) || entrySkipsProviderEpg(getEntryByIdSync(channel.playlistId))
   const isCatchupCapable = !isM3uPanel && channelSupportsCatchup(channel)
   const cachedXtreamEntries = isCatchupCapable ? peekXtreamFullEpgCache(channel) : null
 

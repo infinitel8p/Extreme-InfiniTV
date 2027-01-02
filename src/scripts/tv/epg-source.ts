@@ -10,7 +10,8 @@ import {
   type ShortEpgNowNext,
   type Programme as ShortEpgProgramme,
 } from "@/scripts/lib/short-epg.ts"
-import { displayedToUtcMs, utcToDisplayedMs } from "@/scripts/lib/epg-data.js"
+import { displayedToUtcMs, utcToDisplayedMs, entrySkipsProviderEpg } from "@/scripts/lib/epg-data.js"
+import { getEntryByIdSync } from "@/scripts/lib/creds.js"
 import type { NowNextSlot, Programme as NowNextProgramme } from "@/scripts/lib/now-next"
 
 export type TvEpgSource = "short-epg" | "xmltv-now-next" | "xmltv-full"
@@ -111,6 +112,7 @@ export function tvEpgSource(creds: XtreamCreds | null | undefined): TvEpgSource 
   if (!memoryConservative()) return "xmltv-full"
   if (!xtreamShortEpgAvailable(creds)) return "xmltv-now-next"
   if (creds?.entryId && shortEpgIsDead(creds.entryId)) return "xmltv-now-next"
+  if (creds?.entryId && entrySkipsProviderEpg(getEntryByIdSync(creds.entryId))) return "xmltv-now-next"
   return "short-epg"
 }
 

@@ -143,6 +143,11 @@ export function buildEpgUrlsFromEntry(entry, creds, m3uHeaderUrl, customSourceUr
   return out
 }
 
+/** True when the playlist replaces or disables the provider's own EPG. */
+export function entrySkipsProviderEpg(entry) {
+  return !!entry?.epgUrl || !!entry?.disableProviderEpg
+}
+
 /** Custom playlist only: union of every source entry's provider default EPG URL. */
 async function collectCustomSourceEpgUrls(playlistId) {
   const doc = await loadCustomDoc(playlistId)
