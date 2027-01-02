@@ -359,14 +359,17 @@ export function initI18n(): Promise<void> {
       seededAppVersion = cached.appVersion
     }
     const code = detectLocale()
-    _initPromise = setLocale(code === "en" ? "en" : code).then(() => {
+    // setLocale can dispatch synchronously, so assign the promise first
+    let settle!: (pending: Promise<void>) => void
+    _initPromise = new Promise<void>((resolve) => { settle = resolve })
+    settle(setLocale(code === "en" ? "en" : code).then(() => {
       // Fire-and-forget: refresh the persisted snapshot from the bundled JSON
       // so keys added by an app update reach users who already have a cached
       // translation blob (setLocale skips the loader once cache.has(code)).
       // Not awaited here so initI18n() keeps resolving right after the
       // initial setLocale - the cached strings are already on screen.
       void refreshSeededLocale()
-    })
+    }))
   }
   return _initPromise
 }

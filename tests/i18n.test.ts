@@ -175,6 +175,27 @@ describe("initI18n background refresh", () => {
   })
 })
 
+describe("initI18n re-entrancy", () => {
+  it("hands a locale listener the pending promise instead of starting over", async () => {
+    localStorage.setItem("xt_locale", "en")
+    const { initI18n, LOCALE_EVENT } = await import("@/scripts/lib/i18n")
+    let calls = 0
+    let reentrant: Promise<void> | undefined
+    // re-enters once only, so a regression fails without overflowing the stack
+    function listener(): void {
+      calls += 1
+      if (calls === 1) reentrant = initI18n()
+    }
+    document.addEventListener(LOCALE_EVENT, listener)
+    const outer = initI18n()
+    document.removeEventListener(LOCALE_EVENT, listener)
+
+    expect(calls).toBe(1)
+    expect(reentrant).toBe(outer)
+    await outer
+  })
+})
+
 describe("shouldRefreshLocaleCache", () => {
   it("refreshes when there is no seeded stamp", async () => {
     const { shouldRefreshLocaleCache } = await import("@/scripts/lib/i18n")
