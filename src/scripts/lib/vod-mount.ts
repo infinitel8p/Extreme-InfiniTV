@@ -218,11 +218,13 @@ export async function mountVodPlayback(options: VodMountOptions): Promise<void> 
     resolvedContainer,
     playSrc,
     toasts: options.toasts,
+    hasPlaybackStarted: () => playbackStarted,
   })
 
   // The reused player can emit 'error' mid-await (proxy registration in flight); buffer until init is safe to unwind.
   let pipelineReady = false
   let bufferedStartError = false
+  let playbackStarted = false
 
   function handleStartError() {
     void handlePlayerStartError({
@@ -246,10 +248,22 @@ export async function mountVodPlayback(options: VodMountOptions): Promise<void> 
     })
   }
 
-  mountedPlayer.one?.("error", () => {
-    if (pipelineReady) handleStartError()
-    else bufferedStartError = true
-  })
+  function onMountError() {
+    if (!pipelineReady) {
+      bufferedStartError = true
+      return
+    }
+    const rawError = mountedPlayer.error?.()
+    const decodeError = typeof rawError === "object" && (rawError as { code?: number } | null)?.code === 3
+    // A damaged section mid-play (IINA/mpv just drop those frames): jump past it and keep listening.
+    if (decodeError && ownAudioSwitcher?.recoverDecodeError((rawError as { message?: string }).message || "decode error")) {
+      mountedPlayer.one?.("error", onMountError)
+      return
+    }
+    handleStartError()
+  }
+  mountedPlayer.one?.("error", onMountError)
+  mountedPlayer.one?.("playing", () => { playbackStarted = true })
   mountedPlayer.one?.("loadedmetadata", () => {
     if (options.isStale()) return
     log.info("[xt:vod-mount] first loadedmetadata", { elapsedMs: Date.now() - mountStartedAt })
