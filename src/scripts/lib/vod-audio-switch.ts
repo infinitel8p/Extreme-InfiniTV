@@ -203,6 +203,8 @@ const MAX_MIDPLAY_RESTART_ATTEMPTS = 2
 const MIDPLAY_RESTART_RESET_MS = 60000
 // Seconds jumped past a corrupt spot per decode-error retry (scaled by attempt); copy-remux seeks land on the previous keyframe.
 const DECODE_ERROR_SKIP_SECONDS = 10
+// A skip never lands closer to the end than this, so the restart still has something to play.
+const DECODE_ERROR_END_MARGIN_SECONDS = 5
 
 /** A remux-only mount (no discovered tracks) still needs a track to remux against. */
 const SYNTHETIC_DEFAULT_TRACK: VodAudioTrackOption = {
@@ -233,11 +235,13 @@ export function createVodAudioSwitcher(options: VodAudioSwitcherOptions): VodAud
   let switchesInFlight = 0
   let pendingSeekTarget: number | null = null
   let lastStartedSeconds = 0
+  // Where the mounted session really begins: the keyframe at or before lastStartedSeconds.
+  let sessionStartSeconds = 0
   let lastGoodDurationSeconds: number | undefined
   let midPlayHealthyResetTimer: ReturnType<typeof setTimeout> | null = null
   let userPaused = false
   let autoplayUndoGeneration: number | null = null
-  let deferredRestart: { deadSessionId: string | null; detail: string } | null = null
+  let deferredRestart: { deadSessionId: string | null; detail: string; skipSeconds: number } | null = null
 
   function bumpGeneration(): number {
     generation += 1
@@ -296,9 +300,9 @@ export function createVodAudioSwitcher(options: VodAudioSwitcherOptions): VodAud
     }
     userPaused = false
     if (deferredRestart) {
-      const { deadSessionId, detail } = deferredRestart
+      const { deadSessionId, detail, skipSeconds } = deferredRestart
       deferredRestart = null
-      attemptMidPlayRestart(deadSessionId, detail)
+      attemptMidPlayRestart(deadSessionId, detail, skipSeconds)
     }
   }
 
@@ -393,6 +397,14 @@ export function createVodAudioSwitcher(options: VodAudioSwitcherOptions): VodAud
     reportRemuxUnrecoverable(detail)
   }
 
+  function skipTargetSeconds(playheadSeconds: number, skipSeconds: number): number {
+    const durationSeconds = options.getKnownDurationSeconds() ?? lastGoodDurationSeconds
+    const targetSeconds = playheadSeconds + skipSeconds
+    if (!Number.isFinite(durationSeconds) || (durationSeconds as number) <= 0) return targetSeconds
+    const latestSeconds = (durationSeconds as number) - DECODE_ERROR_END_MARGIN_SECONDS
+    return Math.max(playheadSeconds, Math.min(targetSeconds, latestSeconds))
+  }
+
   /** Shared by the vodaudio-error listener and the stall watchdog's recovery hook. */
   function attemptMidPlayRestart(deadSessionId: string | null, detail: string, skipSeconds = 0): void {
     if (disposed || midPlayRestartInFlight) return
@@ -401,7 +413,7 @@ export function createVodAudioSwitcher(options: VodAudioSwitcherOptions): VodAud
       activeSessionId = null
       detachSeekInterceptor()
       if (deadSessionId) void stopVodAudioRemux(deadSessionId)
-      deferredRestart = { deadSessionId: null, detail }
+      deferredRestart = { deadSessionId: null, detail, skipSeconds }
       return
     }
     if (midPlayRestartAttempts >= MAX_MIDPLAY_RESTART_ATTEMPTS) {
@@ -416,7 +428,7 @@ export function createVodAudioSwitcher(options: VodAudioSwitcherOptions): VodAud
       `[xt:vod-audio-switch] remux session died mid-play, restarting session (attempt ${attemptNumber}/${MAX_MIDPLAY_RESTART_ATTEMPTS})`,
       detail,
     )
-    const capturedTimeSeconds = currentPlayheadSeconds() + skipSeconds
+    const capturedTimeSeconds = skipTargetSeconds(currentPlayheadSeconds(), skipSeconds)
     const restartTrackId = activeTrackId
     bumpGeneration()
     activeSessionId = null
@@ -486,12 +498,13 @@ export function createVodAudioSwitcher(options: VodAudioSwitcherOptions): VodAud
       armMidPlayHealthyResetTimer()
     }
     armProgrammaticSeekSuppression()
+    sessionStartSeconds = session.startSeconds ?? startSeconds
     options.handle.src({
       src: session.playbackUrl,
       type: "video/mp2t",
       isLive: false,
       durationSeconds: lastGoodDurationSeconds,
-      timelineOffsetSeconds: session.startSeconds ?? startSeconds,
+      timelineOffsetSeconds: sessionStartSeconds,
       subtitles: options.originalSubtitles ?? null,
       audio: sourceHandle,
     })
@@ -547,7 +560,7 @@ export function createVodAudioSwitcher(options: VodAudioSwitcherOptions): VodAud
     if (!options.mountRemuxImmediately || disposed || remuxUnrecoverableReported) return false
     if (midPlayRestartInFlight) return true
     // No progress since this session's start means the stream can't decode at all, not a damaged section.
-    if (currentPlayheadSeconds() <= lastStartedSeconds + 1) return false
+    if (currentPlayheadSeconds() <= sessionStartSeconds + 1) return false
     if (midPlayRestartAttempts >= MAX_MIDPLAY_RESTART_ATTEMPTS) return false
     attemptMidPlayRestart(activeSessionId, detail, DECODE_ERROR_SKIP_SECONDS * (midPlayRestartAttempts + 1))
     return true

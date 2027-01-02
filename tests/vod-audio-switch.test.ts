@@ -737,36 +737,94 @@ describe("createVodAudioSwitcher async state machine", () => {
     switcher.dispose()
   })
 
-  it("recoverDecodeError skips past a damaged section mid-play, but not a decode failure at start", async () => {
+  async function setupDecodeError(sessionStarts: number[], durationSeconds = 3000) {
     const handle = createFakeHandle()
     const { trackDefault } = makeTracks()
-    startVodAudioRemuxMock
-      .mockResolvedValueOnce({ sessionId: "session-0", playbackUrl: "http://127.0.0.1/live/session-0" })
-      .mockResolvedValueOnce({ sessionId: "session-1", playbackUrl: "http://127.0.0.1/live/session-1" })
+    sessionStarts.forEach((startSeconds, index) => {
+      startVodAudioRemuxMock.mockResolvedValueOnce({
+        sessionId: `session-${index}`,
+        playbackUrl: `http://127.0.0.1/live/session-${index}`,
+        startSeconds,
+      })
+    })
     const switcher = createVodAudioSwitcher({
       handle: handle as any,
       originalSrc: "http://127.0.0.1/tee-token/stream.mkv",
       originalMime: "video/x-matroska",
       sourceUrl: "https://host.example/movie.mkv",
       remuxInputUrl: "http://127.0.0.1/tee-token/stream.mkv",
-      getKnownDurationSeconds: () => 3000,
+      getKnownDurationSeconds: () => durationSeconds,
       tracks: [trackDefault],
       mountRemuxImmediately: true,
       initialStartSeconds: 20,
     })
     await flushMicrotasks()
+    const requestedStart = (call: number) => startVodAudioRemuxMock.mock.calls[call][0].startSeconds
+    return { handle, switcher, requestedStart }
+  }
 
-    // still at the start position: a genuine decode failure, not ours to recover
-    handle.currentTime(20)
+  it("recoverDecodeError skips past a damaged section mid-play, but not a decode failure at start", async () => {
+    const { handle, switcher, requestedStart } = await setupDecodeError([15, 60])
+
+    // still at the keyframe the session started from: a genuine decode failure, not ours to recover
+    handle.currentTime(15)
     expect(switcher.recoverDecodeError("Media failed to decode")).toBe(false)
 
     handle.currentTime(57)
     expect(switcher.recoverDecodeError("Media failed to decode")).toBe(true)
     await flushMicrotasks()
     expect(stopVodAudioRemuxMock).toHaveBeenCalledWith("session-0")
-    expect(startVodAudioRemuxMock.mock.calls[1][0].startSeconds).toBe(67)
+    expect(requestedStart(1)).toBe(67)
 
     switcher.dispose()
+  })
+
+  it("recoverDecodeError retries with a longer skip when the keyframe landed before the damage", async () => {
+    const { handle, switcher, requestedStart } = await setupDecodeError([15, 50, 70])
+
+    handle.currentTime(57)
+    expect(switcher.recoverDecodeError("Media failed to decode")).toBe(true)
+    await flushMicrotasks()
+
+    // requested 67, resumed at 50, hit the same damage at 57 again
+    expect(switcher.recoverDecodeError("Media failed to decode")).toBe(true)
+    await flushMicrotasks()
+    expect(requestedStart(2)).toBe(77)
+
+    switcher.dispose()
+  })
+
+  it("recoverDecodeError keeps the skip when the restart is deferred by a pause", async () => {
+    const { handle, switcher, requestedStart } = await setupDecodeError([15, 60])
+
+    handle.currentTime(57)
+    handle.emit("pause")
+    expect(switcher.recoverDecodeError("Media failed to decode")).toBe(true)
+    await flushMicrotasks()
+    expect(startVodAudioRemuxMock).toHaveBeenCalledTimes(1)
+
+    handle.emit("play")
+    await flushMicrotasks()
+    expect(requestedStart(1)).toBe(67)
+
+    switcher.dispose()
+  })
+
+  it("recoverDecodeError never skips past the end or backwards", async () => {
+    const nearEnd = await setupDecodeError([15, 90], 100)
+    nearEnd.handle.currentTime(92)
+    nearEnd.switcher.recoverDecodeError("Media failed to decode")
+    await flushMicrotasks()
+    expect(nearEnd.requestedStart(1)).toBe(95)
+    nearEnd.switcher.dispose()
+
+    startVodAudioRemuxMock.mockReset()
+    const atEnd = await setupDecodeError([15, 90], 100)
+    atEnd.handle.currentTime(98)
+    atEnd.switcher.recoverDecodeError("Media failed to decode")
+    await flushMicrotasks()
+    expect(atEnd.requestedStart(1)).toBe(98)
+    atEnd.switcher.dispose()
   })
 })
 
