@@ -11,13 +11,14 @@ import {
   isLocalM3UHost,
   isCustomHost,
   buildApiUrl,
+  getEntryDnsOverride,
 } from "@/scripts/lib/creds.js"
-import { hydrate, getCached, setCached, invalidateCustomDependents, hasInflightFetch } from "@/scripts/lib/cache.js"
+import { hydrate, getCached, setCachedIfNotNewer, invalidateCustomDependents, hasInflightFetch } from "@/scripts/lib/cache.js"
 import {
   ensureLive,
   ensureVod,
   ensureSeries,
-  m3uToChannelList,
+  ingestM3UPlaylist,
   CHANNELS_TTL_MS,
   VOD_TTL_MS,
   SERIES_TTL_MS,
@@ -26,18 +27,16 @@ import {
   CATALOG_WARMING_PROGRESS_EVENT,
   CATALOG_WARMING_BYTES_EVENT,
 } from "@/scripts/lib/catalog.js"
-import {
-  parseCategoriesToMap,
-  mapXtreamLiveRows,
-  mapXtreamVodRows,
-  mapXtreamSeriesRows,
-} from "@/scripts/lib/catalog-mappers.js"
+import { parseCategoriesToMap } from "@/scripts/lib/catalog-mappers.js"
+import { ingestXtreamBytes } from "@/scripts/lib/catalog-ingest-client.ts"
+import { t } from "@/scripts/lib/i18n.js"
 import { ensureUserInfo } from "@/scripts/lib/account-info.js"
 import { getUserAgent, getNetworkTimeoutSeconds } from "@/scripts/lib/app-settings.js"
 import { DEFAULT_BROWSER_UA } from "@/scripts/lib/provider-fetch.js"
 import { splitUrlAuth } from "@/scripts/lib/url-auth.ts"
-import { parseM3U } from "@/scripts/lib/m3u-parser.ts"
 import { log } from "@/scripts/lib/log.js"
+import { yieldToMainThread } from "@/scripts/lib/yield-main.ts"
+import { isKindEnabled } from "@/scripts/lib/entry-kinds.ts"
 
 export type WarmupKindName = "live" | "vod" | "series"
 export type WarmupCacheKind = "live" | "m3u" | "vod" | "series"
@@ -74,6 +73,7 @@ export interface WarmupJobSpec {
   force: boolean
   timeoutMs: number
   kinds: WarmupKindSpec[]
+  dns: string | null
 }
 
 interface WarmupKindStatus {
@@ -147,6 +147,7 @@ export interface BuildSpecInput {
   source:
     | { type: "xtream"; candidates: XtreamCandidateInput[]; startIndex: number }
     | { type: "m3u"; url: string }
+  dns?: string | null
 }
 
 const CATEGORY_ACTION: Record<WarmupKindName, string> = {
@@ -213,7 +214,7 @@ export function buildWarmupSpec(input: BuildSpecInput): WarmupJobSpec {
     }
   }
 
-  return { playlistId: input.playlistId, force: input.force, timeoutMs, kinds }
+  return { playlistId: input.playlistId, force: input.force, timeoutMs, kinds, dns: input.dns ?? null }
 }
 
 // ---------------------------------------------------------------------------
@@ -235,6 +236,7 @@ export interface DecideNativeKindsInput {
   vodInflightJs: boolean
   seriesCached: boolean
   seriesInflightJs: boolean
+  disabledKinds?: readonly WarmupKindName[]
   // Only passed on a second pass, after a probe found a job already running
   // for this playlist. Null means "no probe performed / no job found".
   runningStatusKinds: RunningStatusKind[] | null
@@ -255,12 +257,13 @@ function needsNativeFor(cached: boolean, inflightJs: boolean, force: boolean): b
 }
 
 export function decideNativeKinds(input: DecideNativeKindsInput): DecideNativeKindsResult {
+  const disabled = input.disabledKinds ?? []
   const jsKinds: WarmupKindName[] = input.isM3U ? ["vod", "series"] : []
 
   let nativeKinds: WarmupKindName[] = []
-  if (needsNativeFor(input.liveCached, input.liveInflightJs, input.force)) nativeKinds.push("live")
-  if (!input.isM3U && needsNativeFor(input.vodCached, input.vodInflightJs, input.force)) nativeKinds.push("vod")
-  if (!input.isM3U && needsNativeFor(input.seriesCached, input.seriesInflightJs, input.force)) nativeKinds.push("series")
+  if (!disabled.includes("live") && needsNativeFor(input.liveCached, input.liveInflightJs, input.force)) nativeKinds.push("live")
+  if (!disabled.includes("vod") && !input.isM3U && needsNativeFor(input.vodCached, input.vodInflightJs, input.force)) nativeKinds.push("vod")
+  if (!disabled.includes("series") && !input.isM3U && needsNativeFor(input.seriesCached, input.seriesInflightJs, input.force)) nativeKinds.push("series")
 
   // Local cache says every kind is satisfied, but a job may already be
   // downloading fresher data that just hasn't reached the cache yet.
@@ -270,6 +273,7 @@ export function decideNativeKinds(input: DecideNativeKindsInput): DecideNativeKi
       .filter((kindStatus) => kindStatus.state !== "ingested")
       .map((kindStatus) => kindStatus.kind)
       .filter((kind) => kind === "live" || !input.isM3U)
+      .filter((kind) => !disabled.includes(kind))
     if (adopted.length) {
       nativeKinds = adopted
       joinedRunningJob = true
@@ -277,7 +281,7 @@ export function decideNativeKinds(input: DecideNativeKindsInput): DecideNativeKi
   }
 
   const cachedKinds = (["live", "vod", "series"] as WarmupKindName[]).filter(
-    (kind) => !nativeKinds.includes(kind) && !jsKinds.includes(kind),
+    (kind) => !nativeKinds.includes(kind) && !jsKinds.includes(kind) && !disabled.includes(kind),
   )
 
   return {
@@ -300,10 +304,18 @@ interface IngestContext {
   sourceUrl: string
 }
 
-function unwrapRows(parsed: unknown, arrayKey: "streams" | "movies" | "series"): unknown[] {
-  if (Array.isArray(parsed)) return parsed
-  const obj = parsed as Record<string, unknown> | null
-  return (obj?.[arrayKey] as unknown[]) || (obj?.results as unknown[]) || []
+/** Reads a staged file as bytes via the zero-copy IPC response, falling back to the
+ *  string command (older Rust build, or a test mock without the bytes command). */
+async function readStagedBytes(jobId: string, jobKind: WarmupKindName, step: string): Promise<ArrayBuffer> {
+  const { invoke } = await import("@tauri-apps/api/core")
+  try {
+    const result = await invoke("warmup_read_staged_bytes", { jobId, kind: jobKind, step })
+    if (result instanceof ArrayBuffer) return result
+  } catch (err) {
+    log.warn("[xt:warmup-native] bytes staged read failed, falling back to string:", err)
+  }
+  const text = await invoke<string>("warmup_read_staged", { jobId, kind: jobKind, step })
+  return new TextEncoder().encode(text).buffer
 }
 
 async function ingestKind(
@@ -313,6 +325,7 @@ async function ingestKind(
   stagedFiles: StagedFile[],
   winningMirrorIndex: number,
   context: IngestContext,
+  fetchStartedAt: number,
 ): Promise<unknown[]> {
   const { invoke } = await import("@tauri-apps/api/core")
   const readStaged = (step: string) => invoke<string>("warmup_read_staged", { jobId, kind: jobKind, step })
@@ -322,45 +335,33 @@ async function ingestKind(
     const playlistFile = fileFor("playlist")
     if (!playlistFile) return []
     const text = await readStaged(playlistFile.step)
-    try {
-      // Raw comma-joined list, matching the format catalog.js writes to the same key.
-      const { epgUrls } = parseM3U(text)
-      if (epgUrls.length && typeof localStorage !== "undefined") {
-        localStorage.setItem(`xt_m3u_epg:${context.pid}`, epgUrls.join(","))
-      }
-    } catch {}
-    const rows = m3uToChannelList(
-      text,
-      context.sourceUrl,
-      context.entry?.streamHeaders,
-      context.entry?.logo,
-      context.entry?.manifestType,
-      context.entry?.drmScheme,
-      context.entry?.licenseKey,
-    )
-    setCached(context.pid, "m3u", rows, CHANNELS_TTL_MS)
+    const rows = await ingestM3UPlaylist(context.pid, text, context.entry, context.sourceUrl)
+    setCachedIfNotNewer(context.pid, "m3u", rows, CHANNELS_TTL_MS, fetchStartedAt)
     return rows
   }
 
   setMirrorPin(context.pid, winningMirrorIndex)
   const categoriesFile = fileFor("categories")
   const streamsFile = fileFor("streams")
+  // Categories are small; keep them on the plain string read. The streams file is the
+  // multi-MB one - read as bytes and hand off to the ingest worker, same as catalog.js.
   const categoriesRaw = categoriesFile ? JSON.parse(await readStaged(categoriesFile.step)) : []
   const categoryMap = parseCategoriesToMap(categoriesRaw)
-  const streamsRaw = streamsFile ? JSON.parse(await readStaged(streamsFile.step)) : null
-
-  if (jobKind === "live") {
-    const rows = mapXtreamLiveRows(unwrapRows(streamsRaw, "streams"), categoryMap)
-    setCached(context.pid, "live", rows, CHANNELS_TTL_MS)
-    return rows
+  if (!streamsFile) {
+    setCachedIfNotNewer(context.pid, cacheKind, [], CHANNELS_TTL_MS, fetchStartedAt)
+    return []
   }
-  if (jobKind === "vod") {
-    const rows = mapXtreamVodRows(unwrapRows(streamsRaw, "movies"), categoryMap)
-    setCached(context.pid, "vod", rows, VOD_TTL_MS)
-    return rows
-  }
-  const rows = mapXtreamSeriesRows(unwrapRows(streamsRaw, "series"), categoryMap)
-  setCached(context.pid, "series", rows, SERIES_TTL_MS)
+  const streamsBuf = await readStagedBytes(jobId, jobKind, streamsFile.step)
+  const rows = await ingestXtreamBytes(
+    jobKind,
+    streamsBuf,
+    Array.from(categoryMap),
+    t("stream.uncategorized") || "Uncategorized"
+  )
+  const ttl = jobKind === "live" ? CHANNELS_TTL_MS : jobKind === "vod" ? VOD_TTL_MS : SERIES_TTL_MS
+  await yieldToMainThread()
+  setCachedIfNotNewer(context.pid, cacheKind, rows, ttl, fetchStartedAt)
+  await yieldToMainThread()
   return rows
 }
 
@@ -412,6 +413,7 @@ interface ActiveJobState {
   context: IngestContext
   trackers: Map<WarmupKindName, KindTracker>
   pollFailureCount: number
+  startedAt: number
   cleanup: () => void
   ingestAndSettle: (jobKind: WarmupKindName, winningMirrorIndex: number, stagedFiles: StagedFile[]) => Promise<void>
   errorAndSettle: (jobKind: WarmupKindName, error: string) => void
@@ -514,6 +516,7 @@ async function createTrackedJob(
     context,
     trackers,
     pollFailureCount: 0,
+    startedAt: Date.now(),
     cleanup: () => {
       for (const unlisten of unlistenFns.splice(0)) {
         try {
@@ -532,7 +535,7 @@ async function createTrackedJob(
       if (!tracker || tracker.settled || tracker.ingesting) return
       tracker.ingesting = true
       try {
-        const rows = await ingestKind(job.jobId, jobKind, tracker.cacheKind, stagedFiles, winningMirrorIndex, job.context)
+        const rows = await ingestKind(job.jobId, jobKind, tracker.cacheKind, stagedFiles, winningMirrorIndex, job.context, job.startedAt)
         tracker.rows = rows
         const { invoke } = await import("@tauri-apps/api/core")
         await invoke("warmup_ack", { jobId: job.jobId, kind: jobKind })
@@ -750,13 +753,21 @@ export async function warmupActiveNative(
   const liveCacheKind: WarmupCacheKind = isM3U ? "m3u" : "live"
   const force = !!opts.force
 
-  await Promise.all([hydrate(playlistId, liveCacheKind), hydrate(playlistId, "vod"), hydrate(playlistId, "series")])
+  const disabledKinds = (["live", "vod", "series"] as WarmupKindName[]).filter((kind) => !isKindEnabled(entry, kind))
+  const enabledKinds = (["live", "vod", "series"] as WarmupKindName[]).filter((kind) => !disabledKinds.includes(kind))
+  const kindOn = (kind: WarmupKindName) => !disabledKinds.includes(kind)
+
+  await Promise.all([
+    kindOn("live") && hydrate(playlistId, liveCacheKind),
+    kindOn("vod") && hydrate(playlistId, "vod"),
+    kindOn("series") && hydrate(playlistId, "series"),
+  ])
 
   const allHot =
     !force &&
-    !!getCached(playlistId, liveCacheKind) &&
-    !!getCached(playlistId, "vod") &&
-    !!getCached(playlistId, "series")
+    (!kindOn("live") || !!getCached(playlistId, liveCacheKind)) &&
+    (!kindOn("vod") || !!getCached(playlistId, "vod")) &&
+    (!kindOn("series") || !!getCached(playlistId, "series"))
 
   const cacheSnapshot = {
     isM3U,
@@ -768,6 +779,7 @@ export async function warmupActiveNative(
     vodInflightJs: hasInflightFetch(playlistId, "vod"),
     seriesCached: !!getCached(playlistId, "series"),
     seriesInflightJs: hasInflightFetch(playlistId, "series"),
+    disabledKinds,
   }
 
   let plan = decideNativeKinds({ ...cacheSnapshot, runningStatusKinds: null })
@@ -786,7 +798,7 @@ export async function warmupActiveNative(
   if (!plan.nativeKinds.length) return null
 
   if (plan.showWarming) {
-    dispatch(CATALOG_WARMING_START_EVENT, { playlistId, kinds: ["live", "vod", "series"] })
+    dispatch(CATALOG_WARMING_START_EVENT, { playlistId, kinds: enabledKinds })
   }
 
   const errors: Record<string, string> = {}
@@ -829,7 +841,8 @@ export async function warmupActiveNative(
     const timeoutSeconds = getNetworkTimeoutSeconds()
     const userAgent = getUserAgent() || DEFAULT_BROWSER_UA
     const source = buildSourceInput(entry, creds, isM3U)
-    const spec = buildWarmupSpec({ playlistId, force, timeoutSeconds, userAgent, kinds: plan.nativeKinds, source })
+    const dns = getEntryDnsOverride(entry)?.raw ?? null
+    const spec = buildWarmupSpec({ playlistId, force, timeoutSeconds, userAgent, kinds: plan.nativeKinds, source, dns })
 
     const { job, coveredKinds } = await startOrJoinNativeJob(playlistId, spec, plan.nativeKinds, context)
 
@@ -943,42 +956,79 @@ export async function awaitNativeKind(playlistId: string, cacheKind: WarmupCache
   if (tracker) await tracker.settlePromise
 }
 
-/** Force a native re-fetch of one kind. Returns false when the caller should fall back to the JS retry path. */
-export async function retryKindNative(playlistId: string, kind: WarmupKindName): Promise<boolean> {
-  if (!isTauri) return false
+/** "same-kind": a running job already fetches this kind for the playlist; "other": the slot is busy with something else. */
+export async function nativeWarmupConflict(
+  playlistId: string,
+  kind: WarmupKindName,
+): Promise<"none" | "other" | "same-kind"> {
+  if (!isTauri) return "none"
+  if (activeJob) {
+    const tracker = activeJob.playlistId === playlistId ? activeJob.trackers.get(kind) : undefined
+    return tracker && !tracker.settled ? "same-kind" : "other"
+  }
+  if (!pendingStatusCheck) pendingStatusCheck = queryWarmupStatusOnce()
+  const status = await pendingStatusCheck
+  if (!status || status.state !== "running") return "none"
+  if (status.playlistId !== playlistId) return "other"
+  const kindStatus = status.kinds.find((candidate) => candidate.kind === kind)
+  return kindStatus && kindStatus.state !== "ingested" ? "same-kind" : "other"
+}
+
+export interface NativeKindRefresh {
+  ok: boolean
+  count: number
+  error: string | null
+}
+
+/** Force a native re-fetch of one kind. Resolves null when the caller should fall back to the JS path. */
+export async function refreshKindNative(
+  playlistId: string,
+  kind: WarmupKindName,
+  options: { silent?: boolean } = {},
+): Promise<NativeKindRefresh | null> {
+  if (!isTauri) return null
   const entries = await getEntries()
   const entry = entries.find((candidate: { _id: string }) => candidate._id === playlistId)
-  if (!entry || entry.type === "custom" || entry.type === "local-m3u") return false
+  if (!entry || entry.type === "custom" || entry.type === "local-m3u") return null
 
   const creds = entryToCreds(entry)
-  if (isCustomHost(creds.host) || isLocalM3UHost(creds.host)) return false
+  if (isCustomHost(creds.host) || isLocalM3UHost(creds.host)) return null
   const isM3U = isLikelyM3USource(creds.host, creds.user, creds.pass)
-  if (isM3U && kind !== "live") return false
+  if (isM3U && kind !== "live") return null
 
-  dispatch(CATALOG_WARMING_PROGRESS_EVENT, { playlistId, kind, status: "pending" })
+  if (!options.silent) dispatch(CATALOG_WARMING_PROGRESS_EVENT, { playlistId, kind, status: "pending" })
 
   try {
     const timeoutSeconds = getNetworkTimeoutSeconds()
     const userAgent = getUserAgent() || DEFAULT_BROWSER_UA
     const source = buildSourceInput(entry, creds, isM3U)
-    const spec = buildWarmupSpec({ playlistId, force: true, timeoutSeconds, userAgent, kinds: [kind], source })
+    const dns = getEntryDnsOverride(entry)?.raw ?? null
+    const spec = buildWarmupSpec({ playlistId, force: true, timeoutSeconds, userAgent, kinds: [kind], source, dns })
     const context: IngestContext = { pid: playlistId, isM3U, entry, sourceUrl: creds.host }
 
     const { job, coveredKinds } = await startOrJoinNativeJob(playlistId, spec, [kind], context)
-    if (!coveredKinds.includes(kind)) return false
+    if (!coveredKinds.includes(kind)) return null
     const tracker = job.trackers.get(kind)
-    if (!tracker) return false
+    if (!tracker) return null
     await tracker.settlePromise
 
     if (tracker.error) {
-      dispatch(CATALOG_WARMING_PROGRESS_EVENT, { playlistId, kind, status: "error", error: tracker.error })
-    } else {
-      if (kind === "live") await invalidateCustomDependents(playlistId)
+      if (!options.silent) {
+        dispatch(CATALOG_WARMING_PROGRESS_EVENT, { playlistId, kind, status: "error", error: tracker.error })
+      }
+      return { ok: false, count: 0, error: tracker.error }
+    }
+    if (!options.silent) {
       dispatch(CATALOG_WARMING_PROGRESS_EVENT, { playlistId, kind, status: "done", count: tracker.rows.length })
     }
-    return true
+    return { ok: true, count: tracker.rows.length, error: null }
   } catch (err) {
     log.warn(`[xt:warmup-native] retry ${kind} failed:`, err)
-    return false
+    return null
   }
+}
+
+/** Force a native re-fetch of one kind. Returns false when the caller should fall back to the JS retry path. */
+export async function retryKindNative(playlistId: string, kind: WarmupKindName): Promise<boolean> {
+  return (await refreshKindNative(playlistId, kind)) !== null
 }

@@ -17,6 +17,7 @@ import {
   resolveAutoOffsetMin,
   shiftChannelProgrammes,
   getNowNextForChannel,
+  entrySkipsProviderEpg,
 } from "../src/scripts/lib/epg-data.js"
 import { parseXmlTv as parseXmlTvWorker } from "../src/scripts/lib/epg-worker.ts"
 
@@ -504,6 +505,32 @@ describe("buildEpgUrlsFromEntry: disableProviderEpg", () => {
     expect(sources).toHaveLength(1)
     expect(sources[0].source).toBe("additional")
     expect(sources[0].url).toBe("https://extra.example/a.xml")
+  })
+})
+
+describe("entrySkipsProviderEpg", () => {
+  it("is true for a custom primary epgUrl", () => {
+    expect(entrySkipsProviderEpg({ epgUrl: "https://manual.example/g.xml" })).toBe(true)
+  })
+
+  it("is true when the provider EPG is disabled", () => {
+    expect(entrySkipsProviderEpg({ disableProviderEpg: true })).toBe(true)
+  })
+
+  it("is true when both are set", () => {
+    expect(
+      entrySkipsProviderEpg({ epgUrl: "https://manual.example/g.xml", disableProviderEpg: true })
+    ).toBe(true)
+  })
+
+  it("is false with only additional sources", () => {
+    expect(entrySkipsProviderEpg({ additionalEpgUrls: ["https://extra.example/a.xml"] })).toBe(false)
+  })
+
+  it("is false for an empty or missing entry", () => {
+    expect(entrySkipsProviderEpg({})).toBe(false)
+    expect(entrySkipsProviderEpg(null)).toBe(false)
+    expect(entrySkipsProviderEpg(undefined)).toBe(false)
   })
 })
 

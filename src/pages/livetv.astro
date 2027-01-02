@@ -4,7 +4,7 @@ import SearchInput from "@/components/SearchInput.astro";
 import SortMenu from "@/components/SortMenu.astro";
 import CategoryPickerDialog from "@/components/CategoryPickerDialog.astro";
 import WelcomeCard from "@/components/WelcomeCard.astro";
-import { IconDeviceTv, IconChevronDown, IconCalendarTime, IconLayoutGrid } from "@tabler/icons-svelte";
+import { IconDeviceTv, IconChevronDown, IconCalendarTime, IconLayoutGrid, IconRefresh } from "@tabler/icons-svelte";
 ---
 
 <Layout pageTitle="Live TV">
@@ -138,11 +138,27 @@ import { IconDeviceTv, IconChevronDown, IconCalendarTime, IconLayoutGrid } from 
 						<div id="viewport" class="absolute inset-x-0 top-0"></div>
 					</div>
 
-					<div
-						id="list-status"
-						data-i18n="list.noPlaylistSelected"
-						class="px-2.5 text-sm text-fg-3 tabular-nums shrink-0">
-						No playlist selected.
+					<div class="flex items-center gap-2 shrink-0">
+						<div
+							id="list-status"
+							data-i18n="list.noPlaylistSelected"
+							class="flex-1 min-w-0 px-2.5 text-sm text-fg-3 tabular-nums">
+							No playlist selected.
+						</div>
+						<button
+							id="channel-update-btn"
+							type="button"
+							hidden
+							aria-label="Update channel list"
+							title="Update channel list"
+							data-i18n-attr="aria-label:livetv.update.action;title:livetv.update.action"
+							class="rounded-xl border border-line bg-bg px-3 py-2 min-h-11 min-w-11 text-sm text-fg-2 inline-flex items-center justify-center gap-1.5 shrink-0
+								hover:bg-surface-2 focus-visible:bg-surface-2 focus-visible:border-accent
+								transition-colors aria-disabled:opacity-60 aria-disabled:cursor-default
+								data-[busy=true]:[&_svg]:motion-safe:animate-spin">
+							<IconRefresh aria-hidden="true" stroke={2} class="size-4" />
+							<span data-i18n="livetv.update.button">Update</span>
+						</button>
 					</div>
 				</div>
 			</aside>
@@ -152,7 +168,7 @@ import { IconDeviceTv, IconChevronDown, IconCalendarTime, IconLayoutGrid } from 
 				class="order-1 md:landscape:order-2 lg:order-2
 					md:landscape:flex-1 lg:flex-1 min-w-0 md:landscape:min-h-0 lg:min-h-0">
 				<div
-					class="rounded-2xl border border-line bg-surface p-3 h-full flex flex-col gap-3 md:landscape:min-h-0 lg:min-h-0">
+					class="xt-video-hole rounded-2xl border border-line bg-surface p-3 h-full flex flex-col gap-3 md:landscape:min-h-0 lg:min-h-0">
 					<div
 						id="player-wrap"
 						class="player-wrap aspect-video w-full mx-auto overflow-hidden rounded-xl bg-black ring-1 ring-line flex items-center justify-center shrink-0 relative">
@@ -273,7 +289,7 @@ import { IconDeviceTv, IconChevronDown, IconCalendarTime, IconLayoutGrid } from 
 								</button>
 							</div>
 						</div>
-						<div id="epg-list" class="space-y-2 text-sm px-1 pb-3"></div>
+						<div id="epg-list" class="space-y-2 text-sm px-1 pt-0.5 pb-3"></div>
 					</div>
 				</div>
 			</section>
@@ -313,6 +329,7 @@ import { IconDeviceTv, IconChevronDown, IconCalendarTime, IconLayoutGrid } from 
 			justify-content: flex-start;
 		}
 		.player-wrap[data-radio-mode="on"] #player-empty { display: none !important; }
+		.player-wrap[data-mpv-embedded] #player-empty { display: none !important; }
 		.player-wrap[data-radio-mode="on"] .radio-display {
 			display: flex;
 			align-items: center;
@@ -426,7 +443,7 @@ import { IconDeviceTv, IconChevronDown, IconCalendarTime, IconLayoutGrid } from 
 		/* Collapsed mobile EPG shows only the now-playing row; status text (loading/empty/error) stays visible.
 		   :global() because #epg-list children are inserted at runtime without Astro's scope attribute. */
 		@media (max-width: 767.98px), (max-width: 1023.98px) and (orientation: portrait) {
-			:global(#epg[data-epg-collapsed="true"] #epg-list > :is([data-epg-idx]:not([data-now-playing="true"]), .epg-day-sep, [data-epg-load-earlier])) {
+			:global(#epg[data-epg-collapsed="true"] #epg-list > :is([data-epg-idx]:not([data-now-playing="true"]), .epg-day-sep, [data-epg-load-earlier], [data-epg-load-later])) {
 				display: none;
 			}
 		}
