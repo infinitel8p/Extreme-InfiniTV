@@ -36,6 +36,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
@@ -1030,7 +1031,11 @@ class VideoActivity : AppCompatActivity() {
       if (referer.isNotBlank()) okHttpFactory.setDefaultRequestProperties(mapOf("Referer" to referer))
       okHttpFactory
     }
-    return DefaultMediaSourceFactory(this).setDataSourceFactory(dataSourceFactory)
+    // Use the existing HTTP factory (including custom DNS, UA and Referer) for
+    // network media, but route content:// and file:// to Media3's local sources.
+    // Android shared downloads and SAF documents are not HTTP URLs.
+    return DefaultMediaSourceFactory(this)
+      .setDataSourceFactory(DefaultDataSource.Factory(this, dataSourceFactory))
   }
 
   private fun parseSideloadedSubtitles(json: String?): List<MediaItem.SubtitleConfiguration> {

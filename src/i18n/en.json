@@ -1336,7 +1336,7 @@
   "settings.downloadsFolder.notSetPlaceholder": "Not set - picked on first download",
   "settings.downloadsFolder.choose": "Choose…",
   "settings.downloadsFolder.restoreLabel": "Restore from folder",
-  "settings.downloadsFolder.restoreHelper": "After a reinstall, scan the folder above for `.xtmeta.json` sidecars and re-add the matching files to your downloads list.",
+  "settings.downloadsFolder.restoreHelper": "Android: select your previous download folder to restore saved videos. Desktop: scan for `.xtmeta.json` sidecars.",
   "settings.downloadsFolder.scanFolder": "Scan folder",
   "settings.downloadsFolder.concurrency": "Concurrent downloads",
   "settings.downloadsFolder.concurrencyHelper": "Most Xtream providers cap connections per account, so a second parallel download fails mid-stream. Keep this at 1 unless your provider explicitly allows multiple slots.",
@@ -2195,5 +2195,9 @@
   "tv.downloads.defaultFolder": "/Download/Extreme InfiniTV/ (default)",
   "tv.aria.open": "Open {name}",
   "tv.aria.watch": "Watch {name}",
-  "tv.aria.resume": "Resume {name}"
+  "tv.aria.resume": "Resume {name}",
+  "downloads.restore.hint": "Select your previous download folder (usually Downloads/Extreme InfiniTV) to recover saved videos.",
+  "downloads.restore.scanning": "Scanning…",
+  "downloads.restore.noNew": "No new saved videos found.",
+  "downloads.restore.scanned": "Scanned {count} files."
 }

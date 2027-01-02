@@ -1907,7 +1907,7 @@ const navStructure: NavSection[] = [
               <div class="settings-row__text">
                 <h3 data-i18n="settings.downloadsFolder.restoreLabel" class="text-sm font-medium leading-snug">Restore from folder</h3>
                 <p data-i18n="settings.downloadsFolder.restoreHelper" class="text-xs text-fg-3">
-                  After a reinstall, scan the folder above for `.xtmeta.json` sidecars and re-add the matching files to your downloads list.
+                  Android: select your previous download folder to restore saved videos. Desktop: scan for .xtmeta.json sidecars.
                 </p>
               </div>
               <div class="settings-row__control w-full flex-col items-stretch gap-1">
@@ -4689,29 +4689,26 @@ const navStructure: NavSection[] = [
       document.getElementById("downloads-scan")
     )
     const scanMsgEl = document.getElementById("downloads-scan-msg")
-    if (!isDownloadable() || isAndroid) {
+    if (!isDownloadable()) {
       scanBtn?.setAttribute("disabled", "")
-      if (scanBtn) {
-        scanBtn.classList.add("opacity-50", "cursor-not-allowed")
-        scanBtn.title = "Folder scan is desktop-only."
-      }
     }
     scanBtn?.addEventListener("click", async () => {
       if (!scanBtn) return
       setLoading(scanBtn, true)
       try {
-        const summary = await scanDownloadsFolder()
+        const summary = await scanDownloadsFolder({ chooseFolder: isAndroid })
+        if (summary.cancelled) return
         if (summary.error) {
           toastError(t("settings.toast.scanFail"), { description: summary.error })
           flashMsg(scanMsgEl, summary.error)
         } else if (summary.imported > 0) {
           toastSuccess(t("settings.toast.imported", { count: summary.imported }), {
-            description: `Scanned ${summary.scanned} sidecar${summary.scanned === 1 ? "" : "s"}.`,
+            description: isAndroid ? t("downloads.restore.scanned", { count: summary.scanned }) : `Scanned ${summary.scanned} sidecar${summary.scanned === 1 ? "" : "s"}.`,
           })
           flashMsg(scanMsgEl, `Imported ${summary.imported} item(s).`)
           flashSuccess(scanBtn)
         } else if (summary.scanned === 0) {
-          flashMsg(scanMsgEl, "No `.xtmeta.json` sidecars found in this folder.")
+          flashMsg(scanMsgEl, isAndroid ? t("downloads.restore.noNew") : "No `.xtmeta.json` sidecars found in this folder.")
         } else {
           flashMsg(
             scanMsgEl,

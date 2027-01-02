@@ -1336,7 +1336,7 @@
   "settings.downloadsFolder.notSetPlaceholder": "Non impostato - scelto al primo download",
   "settings.downloadsFolder.choose": "Scegli…",
   "settings.downloadsFolder.restoreLabel": "Ripristina dalla cartella",
-  "settings.downloadsFolder.restoreHelper": "Dopo una reinstallazione, analizza la cartella qui sopra alla ricerca di file `.xtmeta.json` e riaggiungi i file corrispondenti all'elenco dei download.",
+  "settings.downloadsFolder.restoreHelper": "Android: seleziona la cartella dei download precedente per ripristinare i video salvati. Desktop: cerca i file `.xtmeta.json`.",
   "settings.downloadsFolder.scanFolder": "Analizza cartella",
   "settings.downloadsFolder.concurrency": "Download simultanei",
   "settings.downloadsFolder.concurrencyHelper": "La maggior parte dei provider Xtream limita le connessioni per account, quindi un secondo download parallelo fallisce a metà dello stream. Mantieni il valore a 1 a meno che il tuo provider non consenta esplicitamente più slot.",
@@ -2195,5 +2195,9 @@
   "tv.downloads.defaultFolder": "/Download/Extreme InfiniTV/ (predefinita)",
   "tv.aria.open": "Apri {name}",
   "tv.aria.watch": "Guarda {name}",
-  "tv.aria.resume": "Riprendi {name}"
+  "tv.aria.resume": "Riprendi {name}",
+  "downloads.restore.hint": "Seleziona la cartella dei download precedente (di solito Download/Extreme InfiniTV) per recuperare i video salvati.",
+  "downloads.restore.scanning": "Scansione in corso…",
+  "downloads.restore.noNew": "Nessun nuovo video salvato trovato.",
+  "downloads.restore.scanned": "File analizzati: {count}."
 }

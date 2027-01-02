@@ -21,7 +21,7 @@ import {
   resumeDownload,
   isDownloadable,
   inferExt,
-  listDownloads,
+  findDownloadForCatalog,
   DOWNLOADS_LIST_EVENT,
   DOWNLOAD_PROGRESS_EVENT,
 } from "@/scripts/lib/downloads.js"
@@ -210,9 +210,9 @@ const view: TvView = {
     }
 
     function findExistingDownload() {
-      return listDownloads().find(
-        (download: any) => download.source?.kind === "vod" && Number(download.source?.id) === movieId
-      )
+      const src = detailSrc()
+      if (!movie || !src) return null
+      return findDownloadForCatalog({ url: src, title: movie.name || stubName(), ext: inferExt(src, "mp4"), source: { kind: "vod", playlistId: activePlaylistId, id: movieId, logo: movie.logo } })
     }
 
     function renderHero(): void {

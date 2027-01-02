@@ -1,14 +1,14 @@
-// Local playback for completed downloads on Android TV. The classic
-// tryAndroidIntentPlayback chooser has no reliable handler on a TV, so this
-// hands the content:// URI straight to the native ExoPlayer activity.
+// Integrated playback for completed downloads on Android phones and TVs.
 import { getAndroidLocalUri } from "@/scripts/lib/downloads.js"
 import { getProgress } from "@/scripts/lib/preferences.js"
 import {
   androidNativePlayerAvailable,
   launchAndroidNativeVodWithProgress,
+  launchAndroidNativeVod,
 } from "@/scripts/lib/android-video-launcher.ts"
 import { toast } from "@/scripts/lib/toast.ts"
 import { t } from "@/scripts/lib/i18n.ts"
+import { downloadPosterUrl } from "@/scripts/lib/recovery-artwork"
 
 export interface DownloadSource {
   kind: "vod" | "episode"
@@ -37,6 +37,7 @@ export interface DownloadItem {
   userPaused?: boolean
   startedAt?: number
   source?: DownloadSource | null
+  recoveryPoster?: string | null
   nfo?: DownloadNfo | null
 }
 
@@ -51,24 +52,25 @@ function notifyUnavailable(): void {
   toast({ title: t("tv.downloads.playUnavailable"), variant: "error" })
 }
 
-export async function playDownloadedItem(item: DownloadItem): Promise<boolean> {
+export async function playDownloadedItem(item: DownloadItem, isStale?: () => boolean): Promise<boolean> {
   if (!localPlaybackAvailable()) {
     notifyUnavailable()
     return false
   }
 
   const source = item.source
-  if (!source?.playlistId || source.id == null) {
-    notifyUnavailable()
-    return false
-  }
-
   const uri = await getAndroidLocalUri(item.url)
+  if (isStale?.()) return false
   if (!uri) {
     notifyUnavailable()
     return false
   }
 
+  if (!source?.playlistId || source.id == null) {
+    const launched = launchAndroidNativeVod({ contentKey: "local:" + item.id, url: uri, title: item.title, posterUrl: downloadPosterUrl(item) || "" })
+    if (!launched) notifyUnavailable()
+    return launched
+  }
   const kind = source.kind === "episode" ? "episode" : "vod"
   const contentKey = `${kind === "episode" ? "ep" : "vod"}:${source.id}`
   const saved = getProgress(source.playlistId, kind, source.id)
@@ -93,7 +95,7 @@ export async function playDownloadedItem(item: DownloadItem): Promise<boolean> {
     id: source.id,
     url: uri,
     title: item.title,
-    posterUrl: source.logo || "",
+    posterUrl: downloadPosterUrl(item) || "",
     startMs,
     progressExtras,
   })

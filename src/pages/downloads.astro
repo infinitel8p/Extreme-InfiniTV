@@ -56,6 +56,15 @@ import {
       </button>
     </div>
 
+    <section id="downloads-restore" hidden class="rounded-xl border border-line bg-surface px-4 py-3">
+      <button id="downloads-restore-button" type="button" class="btn">
+        <IconFolderOpen aria-hidden="true" class="size-4" />
+        <span data-i18n="settings.downloadsFolder.restoreLabel">Restore from folder</span>
+      </button>
+      <p data-i18n="downloads.restore.hint" class="text-xs text-fg-3 mt-2">Select your previous download folder to recover saved videos.</p>
+      <p id="downloads-restore-status" role="status" class="text-sm mt-2"></p>
+    </section>
+
     <!-- Active downloads (only shown when something is in flight). -->
     <section
       id="downloads-active-section"
@@ -181,6 +190,8 @@ import {
       getRowThroughputHistory,
       getRowThroughputEwma,
       DOWNLOADS_LIST_EVENT,
+      scanDownloadsFolder,
+      restoreDownloadArtwork,
       DOWNLOAD_PROGRESS_EVENT,
       THROUGHPUT_EVENT,
     } from "@/scripts/lib/downloads.js"
@@ -191,7 +202,8 @@ import {
     import { toastError } from "@/scripts/lib/toast.ts"
     import { log } from "@/scripts/lib/log.ts"
     import { detailHrefFor } from "@/scripts/lib/detail-href.ts"
-    import { mountCachedImage } from "@/scripts/lib/img-cache.ts"
+    import { mountCachedImage, releaseCachedImages } from "@/scripts/lib/img-cache.ts"
+    import { downloadPosterUrl } from "@/scripts/lib/recovery-artwork"
 
     const isAndroid = /Android/i.test(navigator.userAgent || "")
     const isTauriEnv =
@@ -729,6 +741,9 @@ import {
       titleEl: HTMLElement
       metaEl: HTMLDivElement
       posterImg: HTMLImageElement | null
+      posterUrl: string | null
+      sourceHref: string | null
+      url: string
       bytesTotal: number
     }
 
@@ -779,7 +794,7 @@ import {
       posterWrap.className =
         "shrink-0 w-12 h-16 sm:w-14 sm:h-20 rounded-md overflow-hidden bg-surface-2 ring-1 ring-line"
       let posterImg: HTMLImageElement | null = null
-      const logoUrl = d.source?.logo || null
+      const logoUrl = downloadPosterUrl(d)
       if (logoUrl) {
         posterImg = document.createElement("img")
         posterImg.alt = ""
@@ -833,7 +848,10 @@ import {
       playBtn.innerHTML =
         '<svg viewBox="0 0 24 24" fill="currentColor" stroke="none" aria-hidden="true" class="size-4"><path d="M8 5.14v13.72a1 1 0 0 0 1.5.87l11-6.86a1 1 0 0 0 0-1.74l-11-6.86a1 1 0 0 0-1.5.87z"/></svg>' +
         `<span class="hidden sm:inline">${t("downloads.action.play")}</span>`
-      playBtn.addEventListener("click", () => playDoneRow(d))
+      playBtn.addEventListener("click", () => {
+        const current = listDownloads().find((item) => item.id === d.id)
+        if (current) void playDoneRow(current)
+      })
       actions.appendChild(playBtn)
 
       const deleteBtn = document.createElement("button")
@@ -848,7 +866,10 @@ import {
         "transition-colors"
       deleteBtn.innerHTML =
         '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="size-4"><path d="M4 7h16"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M5 7l1 12a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2l1-12"/><path d="M9 7V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v3"/></svg>'
-      deleteBtn.addEventListener("click", () => confirmDelete(d))
+      deleteBtn.addEventListener("click", () => {
+        const current = listDownloads().find((item) => item.id === d.id)
+        if (current) confirmDelete(current)
+      })
       actions.appendChild(deleteBtn)
 
       row.append(posterWrap, info, actions)
@@ -859,6 +880,9 @@ import {
         titleEl,
         metaEl,
         posterImg,
+        posterUrl: logoUrl,
+        sourceHref: href,
+        url: d.url,
         bytesTotal: d.bytesTotal || 0,
       }
     }
@@ -930,13 +954,13 @@ import {
     }
 
     // ----------------------------
-    // Play handoff. Android still goes through the system chooser; on
-    // every other platform we navigate to the source's detail page with
-    // ?autoplay=1, where the inline player is wired up. Reusing the
-    // detail page keeps the layout consistent with the rest of the app
-    // (poster -> player swap, ambient backdrop, back button) and means
-    // the Video.js bundle only ships from one place.
+    // Recovered items may not have a linked detail page yet. Play them directly.
     async function playDoneRow(d: any) {
+      if (isAndroid && d.recovery) {
+        const { playDownloadedItem } = await import("@/scripts/tv/playback-local")
+        await playDownloadedItem(d)
+        return
+      }
       if (await tryAndroidIntentPlayback(d.url)) return
 
       const src = d.source
@@ -1062,6 +1086,7 @@ import {
           for (const d of done) currentIds.add(d.id)
           for (const [id, entry] of doneRowsById) {
             if (!currentIds.has(id)) {
+              releaseCachedImages(entry.el)
               entry.el.remove()
               doneRowsById.delete(id)
             }
@@ -1071,6 +1096,15 @@ import {
             if (!entry) {
               entry = createDoneRow(d)
               doneRowsById.set(d.id, entry)
+            } else if (entry.posterUrl !== downloadPosterUrl(d) || entry.sourceHref !== buildSourceHref(d.source) || entry.url !== d.url) {
+              // A restored row can gain artwork and a catalog link asynchronously.
+              const replacement = createDoneRow(d)
+              const buttons = Array.from(entry.el.querySelectorAll("button"))
+              const focused = buttons.indexOf(document.activeElement as HTMLButtonElement)
+              releaseCachedImages(entry.el)
+              entry.el.replaceWith(replacement.el)
+              doneRowsById.set(d.id, replacement)
+              if (focused >= 0) replacement.el.querySelectorAll("button")[focused]?.focus()
             } else {
               paintDoneRow(entry, d)
             }
@@ -1117,9 +1151,25 @@ import {
       updateAggregateStrip()
     }
 
+    const restorePanel = document.getElementById("downloads-restore")
+    const restoreBtn = document.getElementById("downloads-restore-button") as HTMLButtonElement | null
+    const restoreStatus = document.getElementById("downloads-restore-status")
+    if (isAndroid && restorePanel && restoreBtn) {
+      restorePanel.hidden = false
+      restoreBtn.addEventListener("click", async () => {
+        restoreBtn.disabled = true
+        if (restoreStatus) restoreStatus.textContent = t("downloads.restore.scanning")
+        try {
+          const summary = await scanDownloadsFolder({ chooseFolder: true })
+          if (restoreStatus) restoreStatus.textContent = summary.cancelled ? "" : summary.error ||
+            (summary.imported ? t("settings.toast.imported", { count: summary.imported }) : t("downloads.restore.noNew"))
+        } finally { restoreBtn.disabled = false }
+      })
+    }
     renderList()
 
     document.addEventListener(DOWNLOADS_LIST_EVENT, renderList)
+    if (isAndroid) void restoreDownloadArtwork()
     document.addEventListener(DOWNLOAD_PROGRESS_EVENT, renderList)
     document.addEventListener(THROUGHPUT_EVENT, renderList)
   </script>

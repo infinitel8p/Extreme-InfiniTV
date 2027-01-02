@@ -2588,6 +2588,7 @@ class MainActivity : TauriActivity() {
     val download = DownloadBridge(this, { hostedWebView })
     downloadBridge = download
     webView.addJavascriptInterface(download, "AndroidDownload")
+    webView.addJavascriptInterface(AndroidMediaBridge(this, { hostedWebView }), "AndroidMedia")
     val nsd = NsdBridge(this)
     nsdBridge = nsd
     webView.addJavascriptInterface(nsd, "AndroidNsd")

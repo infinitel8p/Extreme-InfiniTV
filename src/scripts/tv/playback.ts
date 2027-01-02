@@ -1388,6 +1388,14 @@ export async function playVod(input: TvPlayVodInput, events: TvPlaybackEvents = 
     if (isStalePlayAttempt(generation)) return false
     if (!creds?.host || !creds.user || !creds.pass) return failPlayback()
     const src = buildMovieStreamUrl(creds, input.movieId, input.containerExt ?? null)
+    if (typeof navigator !== "undefined" && /Android/i.test(navigator.userAgent || "")) {
+      const { findDownloadForCatalog, inferExt } = await import("@/scripts/lib/downloads.js")
+      const { playDownloadedItem, localPlaybackAvailable } = await import("@/scripts/tv/playback-local")
+      const local = findDownloadForCatalog({ url: src, title: input.title, ext: input.containerExt || inferExt(src), source: { kind: "vod", playlistId: input.playlistId, id: input.movieId, logo: input.logo } })
+      if (isStalePlayAttempt(generation)) return false
+      if (localPlaybackAvailable() && local?.status === "done" && local.recovery && await playDownloadedItem(local, () => isStalePlayAttempt(generation))) return true
+      if (isStalePlayAttempt(generation)) return false
+    }
     if (!isCastableSrc(src)) return failPlayback()
 
     const descriptor = buildVodCastDescriptor({
@@ -1438,6 +1446,15 @@ export async function playEpisode(input: TvPlayEpisodeInput, events: TvPlaybackE
     if (isStalePlayAttempt(generation)) return false
     if (!creds?.host || !creds.user || !creds.pass) return failPlayback()
     const src = buildSeriesStreamUrl(creds, input.episodeId, input.containerExt ?? null)
+    if (typeof navigator !== "undefined" && /Android/i.test(navigator.userAgent || "")) {
+      const title = (input.seriesName ? input.seriesName + " - " : "") + `S${input.season}E${input.episodeNum}` + (input.title ? " - " + input.title : "")
+      const { findDownloadForCatalog, inferExt } = await import("@/scripts/lib/downloads.js")
+      const { playDownloadedItem, localPlaybackAvailable } = await import("@/scripts/tv/playback-local")
+      const local = findDownloadForCatalog({ url: src, title, ext: input.containerExt || inferExt(src), source: { kind: "episode", playlistId: input.playlistId, id: input.episodeId, seriesId: input.seriesId, seriesName: input.seriesName, season: input.season, episode: input.episodeNum, logo: input.logo } })
+      if (isStalePlayAttempt(generation)) return false
+      if (localPlaybackAvailable() && local?.status === "done" && local.recovery && await playDownloadedItem(local, () => isStalePlayAttempt(generation))) return true
+      if (isStalePlayAttempt(generation)) return false
+    }
     if (!isCastableSrc(src)) return failPlayback()
 
     const descriptor = buildVodCastDescriptor({

@@ -41,6 +41,7 @@ import {
   resumeDownload,
   pauseDownload,
   listDownloads,
+  findDownloadForCatalog,
   isDownloadable,
   inferExt,
   getLocalPlayableSrc,
@@ -977,6 +978,13 @@ async function startPlayback(options = {}) {
     return
   }
 
+  const knownLocal = findMovieDownload()
+  if (knownLocal?.status === "done" && knownLocal.recovery) {
+    const { playDownloadedItem, localPlaybackAvailable } = await import("@/scripts/tv/playback-local")
+    if (requestId !== playRequestId) return
+    if (localPlaybackAvailable() && await playDownloadedItem(knownLocal, () => requestId !== playRequestId)) return
+    if (requestId !== playRequestId) return
+  }
   if (options.overrideSrc) {
     // Already probed by the mirror hop - re-resolving could re-pin back to the primary.
     detailSrc = options.overrideSrc
@@ -1448,8 +1456,8 @@ trailerBtn?.addEventListener("click", () => {
 // Downloads
 // ----------------------------
 function findMovieDownload() {
-  if (!detailSrc) return null
-  return listDownloads().find((d) => d.url === detailSrc) || null
+  if (!detailSrc || !movie) return null
+  return findDownloadForCatalog({ url: detailSrc, title: movie.name || t("list.movieFallback", { id: movie.id }), ext: inferExt(detailSrc, "mp4"), source: { kind: "vod", playlistId: detailPlaylistId, id: movie.id, logo: movie.logo || null } })
 }
 
 function applyDownloadState() {
