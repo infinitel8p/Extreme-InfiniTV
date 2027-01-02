@@ -2966,6 +2966,8 @@ async function mountArtPlayer(videoEl: HTMLVideoElement, options: MountOptions =
       codecState.audioCodec = null
       codecState.errorDetail = null
       destroyArtEngines()
+      // artplayer's error reconnect re-applies this; never leave it stale.
+      art.option.url = ""
       if (isDashSource(drm, src, type)) {
         setSubtitleSource(null)
         audioControl.setSource(null)
@@ -3056,6 +3058,7 @@ async function mountArtPlayer(videoEl: HTMLVideoElement, options: MountOptions =
       setSubtitleSource(null)
       audioControl.setSource(null)
       hlsSubtitleControl.setSource(null)
+      art.option.url = ""
       art.url = ""
     },
     dispose() {
